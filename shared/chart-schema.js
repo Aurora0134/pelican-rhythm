@@ -45,11 +45,29 @@ export function sanitizeText(value, maxLength = 120, fallback = "") {
   return trimmed.slice(0, maxLength);
 }
 
+function parseStrictFiniteNumber(value) {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : NaN;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return NaN;
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? num : NaN;
+  }
+  return NaN;
+}
+
 export function normalizeNote(raw, index = 0) {
   const lane = VALID_LANES.includes(raw?.lane) ? raw.lane : null;
   const type = VALID_NOTE_TYPES.includes(raw?.type) ? raw.type : null;
-  const timeMs = Number(raw?.timeMs);
-  const rawDuration = raw?.durationMs === undefined ? 0 : Number(raw.durationMs);
+  const rawTime = parseStrictFiniteNumber(raw?.timeMs);
+  const rawDuration =
+    raw?.durationMs === undefined
+      ? type === "tap"
+        ? 0
+        : NaN
+      : parseStrictFiniteNumber(raw?.durationMs);
   const durationMs = type === "tap" ? 0 : rawDuration;
   const id = sanitizeText(raw?.id, 64, `note-${index + 1}`);
 
@@ -57,8 +75,12 @@ export function normalizeNote(raw, index = 0) {
     id,
     lane,
     type,
-    timeMs: Number.isFinite(timeMs) ? Math.round(timeMs) : NaN,
-    durationMs: Number.isFinite(durationMs) ? Math.round(durationMs) : NaN
+    timeMs: Number.isFinite(rawTime) ? (rawTime < 0 ? rawTime : Math.round(rawTime)) : NaN,
+    durationMs: Number.isFinite(durationMs)
+      ? durationMs < 0
+        ? durationMs
+        : Math.round(durationMs)
+      : NaN
   };
 }
 
@@ -96,7 +118,14 @@ export function validateNotes(rawNotes) {
     }
 
     if (seenIds.has(note.id)) {
-      note.id = `${note.id}-${i + 1}`;
+      const baseId = note.id;
+      let suffix = i + 1;
+      let candidate = `${baseId}-${suffix}`;
+      while (seenIds.has(candidate)) {
+        suffix += 1;
+        candidate = `${baseId}-${suffix}`;
+      }
+      note.id = candidate;
     }
     seenIds.add(note.id);
     normalized.push(note);
