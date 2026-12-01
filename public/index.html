@@ -1,0 +1,652 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>晚风节拍 · 鹈鹕号 | 双轨节奏与制谱工作室</title>
+  <link rel="stylesheet" href="/css/main.css" />
+  <link rel="stylesheet" href="/css/editor.css" />
+</head>
+<body class="mode-lobby">
+  <div class="studio-shell" id="studioShell">
+    <!-- ==================== 顶部玻璃拟态导航栏（大厅与选曲） ==================== -->
+    <header class="studio-header" id="studioHeader">
+      <div class="brand-cluster">
+        <div class="brand-emblem" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="28" height="28">
+            <defs>
+              <linearGradient id="brandSunset" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#ffd06b" />
+                <stop offset="55%" stop-color="#ff7a4d" />
+                <stop offset="100%" stop-color="#2ee6d6" />
+              </linearGradient>
+            </defs>
+            <polygon points="18,3 29,9 33,18 29,27 18,33 7,27 3,18 7,9" fill="none" stroke="url(#brandSunset)" stroke-width="2.4" />
+            <circle cx="18" cy="18" r="7" fill="url(#brandSunset)" opacity="0.9" />
+            <circle cx="18" cy="18" r="3" fill="#fffdf5" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1 class="brand-title">晚风节拍 · 鹈鹕号</h1>
+          <p class="brand-subtitle">海滨落日双轨音游与制谱工作室</p>
+        </div>
+      </div>
+
+      <div class="header-selection-pill" id="headerSelectionPill">
+        <span class="pill-song" id="headerSongTitle">正在载入曲库…</span>
+        <span class="pill-divider" aria-hidden="true">·</span>
+        <span class="pill-chart" id="headerChartLabel">准备就绪</span>
+      </div>
+
+      <nav class="header-actions" aria-label="工作室快捷操作">
+        <button type="button" class="btn btn-icon-pill" id="bellBtn" title="按响鹈鹕单车黄铜车铃">
+          <span class="btn-glyph" aria-hidden="true">🔔</span>
+          <span>按车铃</span>
+        </button>
+        <button type="button" class="btn btn-glass" id="openUploadBtn">
+          <span class="btn-glyph" aria-hidden="true">＋</span>
+          <span>上传音频</span>
+        </button>
+        <button type="button" class="btn btn-glass" id="openEditorTopBtn">
+          <span class="btn-glyph" aria-hidden="true">✎</span>
+          <span>制谱器</span>
+        </button>
+        <button type="button" class="btn btn-glass" id="toggleLibraryBtn" aria-expanded="true">
+          <span class="btn-glyph" aria-hidden="true">♫</span>
+          <span id="toggleLibraryBtnText">收起曲库</span>
+        </button>
+        <button type="button" class="btn btn-glass" id="openSettingsBtn" title="键位、音效与延迟校准设置">
+          <span class="btn-glyph" aria-hidden="true">⚙</span>
+          <span>设置</span>
+        </button>
+      </nav>
+    </header>
+
+    <!-- ==================== 主舞台视口区（16:9 居中大舞台） ==================== -->
+    <main class="stage-workspace" id="stageWorkspace">
+      <section class="stage-center-area" aria-label="海滨落日双轨演奏舞台">
+        <div class="stage-frame" id="stageFrame">
+          <svg id="pelicanStageSvg" class="stage-svg" aria-label="落日海滨双轨节拍舞台"></svg>
+
+          <!-- ===== 实机演奏 HUD 顶栏 ===== -->
+          <div class="play-hud" id="playHud" hidden>
+            <div class="hud-top-bar">
+              <div class="hud-track-info">
+                <span class="hud-playtest-tag" id="hudPlaytestTag" hidden>试玩模式</span>
+                <div class="hud-track-titles">
+                  <div class="hud-song-name" id="hudSongTitle">海风节拍演示</div>
+                  <div class="hud-chart-meta" id="hudChartMeta">标准 · Lv.5</div>
+                </div>
+              </div>
+
+              <div class="hud-score-cluster">
+                <div class="hud-metric">
+                  <span class="hud-label">得分</span>
+                  <span class="hud-score-value" id="hudScoreValue">0000000</span>
+                </div>
+                <div class="hud-metric">
+                  <span class="hud-label">准度</span>
+                  <span class="hud-accuracy-value" id="hudAccuracyValue">100.00%</span>
+                </div>
+                <div class="hud-badge-pill" id="hudStatusPill">ALL PERFECT</div>
+              </div>
+
+              <div class="hud-controls">
+                <button type="button" class="hud-btn" id="hudBellBtn" title="按响车铃">🔔</button>
+                <button type="button" class="hud-btn hud-btn-accent" id="hudBackToEditorBtn" hidden>返回制谱器</button>
+                <button type="button" class="hud-btn" id="hudRestartBtn" title="重新开始">重开</button>
+                <button type="button" class="hud-btn" id="hudPauseBtn" title="暂停演奏 (Esc)">暂停</button>
+              </div>
+            </div>
+
+            <!-- 歌曲进度条 -->
+            <div class="hud-progress-wrap" aria-label="演奏进度">
+              <div class="hud-progress-track">
+                <div class="hud-progress-fill" id="hudProgressFill"></div>
+              </div>
+              <div class="hud-time-row">
+                <span id="hudCurrentTime">00:00</span>
+                <span id="hudDurationTime">00:00</span>
+              </div>
+            </div>
+
+            <!-- 舞台中上动态大号连击展示 -->
+            <div class="hud-combo-stage" id="hudComboBox" aria-live="off" hidden>
+              <div class="hud-combo-number" id="hudComboNumber">0</div>
+              <div class="hud-combo-caption">COMBO</div>
+            </div>
+
+            <!-- 演奏底部轻提示键位条 -->
+            <div class="hud-key-strip" id="hudKeyStrip">
+              <span class="key-hint-chip key-hint-upper">
+                <i class="lane-dot lane-dot-upper"></i>
+                <span>上轨</span>
+                <strong id="hudUpperKeysText">F / D / 鼠标左键</strong>
+              </span>
+              <span class="key-hint-chip key-hint-lower">
+                <i class="lane-dot lane-dot-lower"></i>
+                <span>下轨</span>
+                <strong id="hudLowerKeysText">J / K / 鼠标右键</strong>
+              </span>
+              <span class="key-hint-esc">按 Esc 暂停</span>
+            </div>
+          </div>
+
+          <!-- ===== 大厅状态浮窗快捷起步条（收起曲库时优雅悬浮在底部） ===== -->
+          <div class="lobby-floating-dock" id="lobbyFloatingDock" hidden>
+            <div class="dock-info">
+              <span class="dock-song-title" id="dockSongTitle">海风节拍演示</span>
+              <span class="dock-chart-desc" id="dockChartDesc">Standard · Lv.5</span>
+            </div>
+            <div class="dock-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="dockPlayBtn">开始演奏</button>
+              <button type="button" class="btn btn-glass btn-sm" id="dockEditorBtn">打开制谱器</button>
+              <button type="button" class="btn btn-glass btn-sm" id="dockExpandLibBtn">展开曲库</button>
+            </div>
+          </div>
+
+          <!-- ===== 暂停遮罩 ===== -->
+          <div class="stage-overlay-mask" id="pauseOverlay" hidden>
+            <div class="glass-panel pause-card" role="dialog" aria-modal="true" aria-labelledby="pauseTitle">
+              <div class="pause-kicker" id="pauseModeKicker">演奏已暂停</div>
+              <h2 class="pause-title" id="pauseTitle">暂歇海风片刻</h2>
+              <p class="pause-sub" id="pauseSubtitle">按 Esc 或点击下方按钮继续节奏之旅</p>
+              <div class="pause-actions">
+                <button type="button" class="btn btn-primary btn-block" id="pauseResumeBtn">继续演奏</button>
+                <button type="button" class="btn btn-glass btn-block" id="pauseRestartBtn">重新开始</button>
+                <button type="button" class="btn btn-accent btn-block" id="pauseBackEditorBtn" hidden>返回制谱器</button>
+                <button type="button" class="btn btn-ghost btn-block" id="pauseExitBtn">返回曲库</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- ===== 演奏结算弹窗 ===== -->
+          <div class="stage-overlay-mask" id="resultOverlay" hidden>
+            <div class="glass-panel result-card" role="dialog" aria-modal="true" aria-labelledby="resultSongTitle">
+              <div class="result-header">
+                <div>
+                  <div class="result-mode-row">
+                    <span class="result-kicker" id="resultKicker">演奏结算</span>
+                    <span class="result-new-best" id="resultNewBestBadge" hidden>刷新个人纪录！</span>
+                  </div>
+                  <h2 class="result-song-title" id="resultSongTitle">海风节拍演示</h2>
+                  <p class="result-chart-meta" id="resultChartMeta">Standard · 标准 · Lv.5</p>
+                </div>
+
+                <div class="result-rank-cluster">
+                  <div class="result-grade-emblem" id="resultGradeBadge">S</div>
+                  <div class="result-clear-badge" id="resultClearBadge">FC</div>
+                </div>
+              </div>
+
+              <div class="result-primary-stats">
+                <div class="stat-hero-box">
+                  <span class="stat-label">最终得分</span>
+                  <span class="stat-value stat-score" id="resultScoreValue">0000000</span>
+                </div>
+                <div class="stat-hero-box">
+                  <span class="stat-label">综合准度</span>
+                  <span class="stat-value stat-acc" id="resultAccuracyValue">100.00%</span>
+                </div>
+                <div class="stat-hero-box">
+                  <span class="stat-label">最大连击</span>
+                  <span class="stat-value" id="resultMaxComboValue">0</span>
+                </div>
+              </div>
+
+              <div class="result-judgement-grid">
+                <div class="judge-cell judge-perfect">
+                  <span class="judge-name">PERFECT</span>
+                  <strong class="judge-count" id="resultPerfectCount">0</strong>
+                </div>
+                <div class="judge-cell judge-great">
+                  <span class="judge-name">GREAT</span>
+                  <strong class="judge-count" id="resultGreatCount">0</strong>
+                </div>
+                <div class="judge-cell judge-good">
+                  <span class="judge-name">GOOD</span>
+                  <strong class="judge-count" id="resultGoodCount">0</strong>
+                </div>
+                <div class="judge-cell judge-miss">
+                  <span class="judge-name">MISS</span>
+                  <strong class="judge-count" id="resultMissCount">0</strong>
+                </div>
+              </div>
+
+              <div class="result-timing-strip">
+                <div class="timing-metric">
+                  <span>平均偏移</span>
+                  <strong id="resultAvgOffset">0.0 ms</strong>
+                </div>
+                <div class="timing-metric">
+                  <span>偏早（FAST）</span>
+                  <strong class="text-cyan" id="resultEarlyCount">0</strong>
+                </div>
+                <div class="timing-metric">
+                  <span>偏晚（LATE）</span>
+                  <strong class="text-coral" id="resultLateCount">0</strong>
+                </div>
+              </div>
+
+              <div class="result-player-bar" id="resultSubmitBar">
+                <span class="result-submit-status" id="resultSubmitStatus">正在同步成绩至排行榜…</span>
+              </div>
+
+              <div class="result-actions">
+                <button type="button" class="btn btn-primary" id="resultPrimaryActionBtn">再来一局</button>
+                <button type="button" class="btn btn-accent" id="resultSecondaryActionBtn">在制谱器中编辑</button>
+                <button type="button" class="btn btn-glass" id="resultBackLibraryBtn">返回曲库</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 可收起曲库与选谱侧边面板 ==================== -->
+      <aside class="library-drawer" id="libraryDrawer" aria-label="曲库与选谱面板">
+        <div class="drawer-header">
+          <div class="drawer-title-group">
+            <h2>曲库与选谱</h2>
+            <span class="drawer-count-badge" id="songCountBadge">0 首曲目</span>
+          </div>
+          <div class="drawer-header-actions">
+            <button type="button" class="btn btn-primary btn-xs" id="drawerUploadBtn">＋ 上传音频</button>
+            <button type="button" class="btn btn-icon-sm" id="drawerCloseBtn" title="收起面板" aria-label="收起曲库面板">✕</button>
+          </div>
+        </div>
+
+        <div class="drawer-body">
+          <!-- 1. 曲目列表 -->
+          <section class="drawer-section">
+            <div class="section-head">
+              <h3>全部曲目</h3>
+              <button type="button" class="text-action-btn" id="refreshSongsBtn">刷新</button>
+            </div>
+            <div class="song-list" id="songList" role="listbox" aria-label="曲目列表"></div>
+          </section>
+
+          <!-- 2. 当前曲目详情与谱面列表 -->
+          <section class="drawer-section" id="selectedSongSection">
+            <div class="section-head">
+              <div class="selected-song-heading">
+                <h3 id="detailSongTitle">未选择曲目</h3>
+                <span class="detail-song-sub" id="detailSongSub">—</span>
+              </div>
+              <div class="section-head-actions">
+                <button type="button" class="btn btn-glass btn-xs" id="openNewChartBtn">＋ 新建谱面</button>
+                <button type="button" class="btn btn-danger-ghost btn-xs" id="deleteSongBtn" hidden>删除曲目</button>
+              </div>
+            </div>
+
+            <div class="chart-list" id="chartList" role="listbox" aria-label="谱面列表"></div>
+
+            <!-- 选中谱面的行动主按钮 -->
+            <div class="chart-cta-row">
+              <button type="button" class="btn btn-primary btn-lg flex-1" id="startPlayBtn">
+                <span aria-hidden="true">▶</span>
+                <span>开始演奏</span>
+              </button>
+              <button type="button" class="btn btn-accent btn-lg" id="openEditorBtn">
+                <span aria-hidden="true">✎</span>
+                <span>制作谱面</span>
+              </button>
+            </div>
+            <div class="empty-chart-notice" id="emptyChartNotice" hidden>
+              当前谱面暂无音符，可直接前往制谱器编排节拍，或试听音频节奏。
+            </div>
+          </section>
+
+          <!-- 3. 当前谱面最佳成绩与排行榜前 10 -->
+          <section class="drawer-section leaderboard-section">
+            <div class="section-head">
+              <h3>谱面排行榜</h3>
+              <span class="section-meta-hint" id="leaderboardChartName">前 10 名记录</span>
+            </div>
+
+            <div class="best-score-card" id="bestScoreCard" hidden>
+              <div class="best-grade-chip" id="bestGradeChip">S</div>
+              <div class="best-score-info">
+                <div class="best-score-top">
+                  <span class="best-label">最佳纪录</span>
+                  <span class="best-badge" id="bestClearBadge">FC</span>
+                </div>
+                <div class="best-score-nums">
+                  <strong id="bestScoreNum">0000000</strong>
+                  <span id="bestAccuracyNum">100.00%</span>
+                </div>
+                <div class="best-player-meta" id="bestPlayerMeta">海岸骑手</div>
+              </div>
+            </div>
+
+            <div class="leaderboard-list" id="leaderboardList">
+              <div class="leaderboard-empty">暂无完奏成绩，快来开启首轮演奏吧。</div>
+            </div>
+          </section>
+        </div>
+      </aside>
+    </main>
+
+    <!-- ==================== 全屏内嵌制谱器层（试玩时隐藏保活） ==================== -->
+    <section class="editor-layer" id="editorLayer" aria-label="内嵌制谱工作室" hidden>
+      <div class="editor-mount" id="editorMount"></div>
+    </section>
+
+    <!-- ==================== 上传音频弹窗 ==================== -->
+    <div class="modal-backdrop" id="uploadModal" hidden>
+      <div class="glass-panel modal-card modal-upload" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
+        <div class="modal-header">
+          <div>
+            <h2 id="uploadModalTitle">上传本地音频</h2>
+            <p class="modal-subtitle">支持 MP3、WAV、OGG、M4A、WebM，单文件上限 50MB</p>
+          </div>
+          <button type="button" class="btn btn-icon-sm" data-close-modal="uploadModal" aria-label="关闭弹窗">✕</button>
+        </div>
+
+        <form id="uploadForm" class="modal-body" novalidate>
+          <div class="upload-dropzone" id="uploadDropzone" tabindex="0" role="button" aria-label="点击或拖拽音频文件至此处">
+            <input type="file" id="uploadFileInput" accept=".mp3,.wav,.ogg,.m4a,.webm,audio/*" hidden />
+            <div class="dropzone-icon" aria-hidden="true">♪</div>
+            <div class="dropzone-primary" id="dropzonePrimaryText">点击选择音频文件，或将音频拖拽至此</div>
+            <div class="dropzone-secondary" id="dropzoneSecondaryText">系统将自动读取音频准确时长并生成初始谱面</div>
+          </div>
+
+          <div class="form-grid">
+            <label class="form-field form-field-full">
+              <span>曲目名称</span>
+              <input type="text" id="uploadTitleInput" maxlength="120" placeholder="例如：海风与晚霞" required />
+            </label>
+            <label class="form-field">
+              <span>曲师 / 创作者</span>
+              <input type="text" id="uploadArtistInput" maxlength="80" placeholder="选填，默认工作室创作者" />
+            </label>
+            <label class="form-field">
+              <span>探测时长</span>
+              <input type="text" id="uploadDurationReadout" value="待选择音频" readonly />
+            </label>
+            <label class="form-field">
+              <span>基准 BPM</span>
+              <input type="number" id="uploadBpmInput" min="30" max="320" step="0.1" value="120" required />
+            </label>
+            <label class="form-field">
+              <span>初始偏移（毫秒）</span>
+              <input type="number" id="uploadOffsetInput" min="-10000" max="10000" step="1" value="0" required />
+            </label>
+          </div>
+
+          <div class="form-error-banner" id="uploadErrorText" hidden></div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn btn-glass" data-close-modal="uploadModal">取消</button>
+            <button type="submit" class="btn btn-primary" id="uploadSubmitBtn">上传并创建谱面</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- ==================== 新建谱面弹窗 ==================== -->
+    <div class="modal-backdrop" id="newChartModal" hidden>
+      <div class="glass-panel modal-card modal-compact" role="dialog" aria-modal="true" aria-labelledby="newChartModalTitle">
+        <div class="modal-header">
+          <div>
+            <h2 id="newChartModalTitle">新建谱面</h2>
+            <p class="modal-subtitle" id="newChartSongHint">为当前曲目添加全新难度谱面</p>
+          </div>
+          <button type="button" class="btn btn-icon-sm" data-close-modal="newChartModal" aria-label="关闭弹窗">✕</button>
+        </div>
+
+        <form id="newChartForm" class="modal-body" novalidate>
+          <div class="form-grid">
+            <label class="form-field form-field-full">
+              <span>谱面名称</span>
+              <input type="text" id="newChartNameInput" maxlength="80" placeholder="例如：Sunset Breeze" value="Standard" required />
+            </label>
+            <label class="form-field">
+              <span>难度分类</span>
+              <select id="newChartDifficultySelect">
+                <option value="easy">简单 Easy</option>
+                <option value="normal" selected>标准 Normal</option>
+                <option value="hard">困难 Hard</option>
+                <option value="master">专家 Master</option>
+                <option value="custom">自定义 Custom</option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span>定级（1 ~ 15）</span>
+              <input type="number" id="newChartLevelInput" min="1" max="15" step="1" value="5" required />
+            </label>
+            <label class="form-field form-field-full">
+              <span>谱师署名</span>
+              <input type="text" id="newChartAuthorInput" maxlength="60" placeholder="例如：海岸骑手" />
+            </label>
+          </div>
+
+          <div class="form-error-banner" id="newChartErrorText" hidden></div>
+
+          <div class="modal-footer">
+            <button type="button" class="btn btn-glass" data-close-modal="newChartModal">取消</button>
+            <button type="submit" class="btn btn-primary" id="newChartSubmitBtn">创建并打开</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- ==================== 上传成功引导弹窗 ==================== -->
+    <div class="modal-backdrop" id="uploadSuccessModal" hidden>
+      <div class="glass-panel modal-card modal-compact" role="dialog" aria-modal="true" aria-labelledby="uploadSuccessTitle">
+        <div class="modal-header">
+          <div>
+            <h2 id="uploadSuccessTitle">音频上传成功</h2>
+            <p class="modal-subtitle" id="uploadSuccessDesc">新曲目与默认初始谱面已就绪</p>
+          </div>
+          <button type="button" class="btn btn-icon-sm" data-close-modal="uploadSuccessModal" aria-label="关闭弹窗">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="confirm-message">
+            你可以现在立刻进入内嵌制谱器，借助音频波形与实时录谱快速编排双轨节拍，或留在曲库继续整理。
+          </p>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-glass" data-close-modal="uploadSuccessModal">留在曲库</button>
+            <button type="button" class="btn btn-primary" id="uploadGoEditorBtn">立刻进入制谱器</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 通用删除确认弹窗 ==================== -->
+    <div class="modal-backdrop" id="confirmModal" hidden>
+      <div class="glass-panel modal-card modal-compact" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle">
+        <div class="modal-header">
+          <h2 id="confirmModalTitle">确认操作</h2>
+          <button type="button" class="btn btn-icon-sm" data-close-modal="confirmModal" aria-label="关闭弹窗">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="confirm-message" id="confirmModalMessage"></p>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-glass" id="confirmCancelBtn">取消</button>
+            <button type="button" class="btn btn-danger" id="confirmProceedBtn">确认删除</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 设置、自定义改键与音画延迟校准弹窗 ==================== -->
+    <div class="modal-backdrop" id="settingsModal" hidden>
+      <div class="glass-panel modal-card modal-settings" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+        <div class="modal-header">
+          <div>
+            <h2 id="settingsModalTitle">工作室设置</h2>
+            <p class="modal-subtitle">所有键位、音效与延迟校准偏好将自动保存</p>
+          </div>
+          <button type="button" class="btn btn-icon-sm" data-close-modal="settingsModal" aria-label="关闭设置">✕</button>
+        </div>
+
+        <div class="settings-tabs" role="tablist" aria-label="设置分类">
+          <button type="button" class="settings-tab is-active" role="tab" aria-selected="true" data-settings-tab="keys">键位与玩家</button>
+          <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="audio">音频与手感</button>
+          <button type="button" class="settings-tab" role="tab" aria-selected="false" data-settings-tab="calibration">延迟校准向导</button>
+        </div>
+
+        <div class="modal-body settings-body">
+          <!-- 分页一：键位与玩家 -->
+          <div class="settings-pane" id="settingsPaneKeys" data-settings-pane="keys">
+            <div class="settings-group">
+              <div class="settings-group-head">
+                <h3>玩家档案</h3>
+              </div>
+              <label class="form-field">
+                <span>排行榜玩家昵称</span>
+                <input type="text" id="settingPlayerName" maxlength="60" placeholder="海岸骑手" />
+              </label>
+            </div>
+
+            <div class="settings-group">
+              <div class="settings-group-head">
+                <h3>双轨键盘按键</h3>
+                <button type="button" class="btn btn-glass btn-xs" id="resetKeysBtn">恢复默认键位</button>
+              </div>
+
+              <div class="keybind-row">
+                <div class="keybind-lane-label">
+                  <i class="lane-dot lane-dot-upper"></i>
+                  <div>
+                    <strong>上轨（空中棱晶）</strong>
+                    <span>默认 F / D</span>
+                  </div>
+                </div>
+                <div class="keybind-slots">
+                  <button type="button" class="key-slot-btn" data-bind-lane="upper" data-bind-slot="0" id="keySlotUpper0">F</button>
+                  <button type="button" class="key-slot-btn" data-bind-lane="upper" data-bind-slot="1" id="keySlotUpper1">D</button>
+                </div>
+              </div>
+
+              <div class="keybind-row">
+                <div class="keybind-lane-label">
+                  <i class="lane-dot lane-dot-lower"></i>
+                  <div>
+                    <strong>下轨（海岸晶圆）</strong>
+                    <span>默认 J / K</span>
+                  </div>
+                </div>
+                <div class="keybind-slots">
+                  <button type="button" class="key-slot-btn" data-bind-lane="lower" data-bind-slot="0" id="keySlotLower0">J</button>
+                  <button type="button" class="key-slot-btn" data-bind-lane="lower" data-bind-slot="1" id="keySlotLower1">K</button>
+                </div>
+              </div>
+
+              <p class="keybind-hint" id="keybindHint">点击任意键位按钮后按下新按键即可完成绑定，按 Esc 可取消录制。</p>
+
+              <label class="switch-row">
+                <div>
+                  <strong>启用鼠标左右键打击</strong>
+                  <span>演奏舞台内左键触发上轨，右键触发下轨</span>
+                </div>
+                <input type="checkbox" id="settingMouseEnabled" class="toggle-input" checked />
+              </label>
+            </div>
+          </div>
+
+          <!-- 分页二：音频与手感 -->
+          <div class="settings-pane" id="settingsPaneAudio" data-settings-pane="audio" hidden>
+            <div class="settings-group">
+              <h3>音量控制</h3>
+
+              <div class="slider-row">
+                <div class="slider-meta">
+                  <label for="settingMasterVolume">主音量</label>
+                  <span id="masterVolumeValue">85%</span>
+                </div>
+                <input type="range" id="settingMasterVolume" min="0" max="100" step="1" value="85" />
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-meta">
+                  <label for="settingSfxVolume">打击音效音量</label>
+                  <span id="sfxVolumeValue">80%</span>
+                </div>
+                <input type="range" id="settingSfxVolume" min="0" max="100" step="1" value="80" />
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-meta">
+                  <label for="settingMetronomeVolume">节拍器音量</label>
+                  <span id="metronomeVolumeValue">72%</span>
+                </div>
+                <input type="range" id="settingMetronomeVolume" min="0" max="100" step="1" value="72" />
+              </div>
+            </div>
+
+            <div class="settings-group">
+              <h3>谱面流速与音画延迟</h3>
+
+              <div class="slider-row">
+                <div class="slider-meta">
+                  <label for="settingNoteSpeed">全局音符流速倍率</label>
+                  <span id="noteSpeedValue">1.00x</span>
+                </div>
+                <input type="range" id="settingNoteSpeed" min="0.6" max="2.0" step="0.05" value="1.0" />
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-meta">
+                  <label for="settingCalibrationRange">全局音画延迟偏移（毫秒）</label>
+                  <div class="inline-number-wrap">
+                    <input type="number" id="settingCalibrationNumber" min="-300" max="300" step="1" value="0" />
+                    <span>ms</span>
+                  </div>
+                </div>
+                <input type="range" id="settingCalibrationRange" min="-300" max="300" step="1" value="0" />
+                <p class="field-caption">正值表示判定相对音频延后，负值表示提前。可使用「延迟校准向导」自动测算。</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- 分页三：延迟校准向导 -->
+          <div class="settings-pane" id="settingsPaneCalibration" data-settings-pane="calibration" hidden>
+            <div class="calibration-stage">
+              <div class="calibration-pulse-wrap">
+                <div class="calibration-ring" id="calibrationRing"></div>
+                <button type="button" class="calibration-pad" id="calibrationTapPad">
+                  <span class="calibration-pad-title" id="calibrationPadTitle">等待开始</span>
+                  <span class="calibration-pad-sub" id="calibrationPadSub">点击此区域或按空格键跟随节拍敲击</span>
+                </button>
+              </div>
+
+              <div class="calibration-status-bar">
+                <div class="cal-stat">
+                  <span>校准进度</span>
+                  <strong id="calibrationProgressText">0 / 10</strong>
+                </div>
+                <div class="cal-stat">
+                  <span>本次偏移</span>
+                  <strong id="calibrationLastDelta">-- ms</strong>
+                </div>
+                <div class="cal-stat">
+                  <span>推荐延迟值</span>
+                  <strong class="text-gold" id="calibrationRecommendedText">0 ms</strong>
+                </div>
+              </div>
+
+              <div class="calibration-samples-strip" id="calibrationSamplesList"></div>
+
+              <div class="calibration-actions">
+                <button type="button" class="btn btn-primary" id="calibrationStartBtn">开始校准</button>
+                <button type="button" class="btn btn-glass" id="calibrationStopBtn" hidden>停止校准</button>
+                <button type="button" class="btn btn-accent" id="calibrationApplyBtn" disabled>应用此校准值</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-primary" data-close-modal="settingsModal">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 全局 Toast 反馈容器 ==================== -->
+    <div class="toast-stack" id="toastStack" aria-live="polite" aria-atomic="true"></div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
