@@ -116,7 +116,7 @@ function parseRanges(value, size) {
   if (specifications.length > 16) return null; // A server may ignore excessive range sets.
   const ranges = [];
   for (const specification of specifications) {
-    const parts = /^(\d*)-(\d*)$/.exec(specification.trim());
+    const parts = /^(\d{0,18})-(\d{0,18})$/.exec(specification.trim());
     if (!parts || !(parts[1] || parts[2])) throw rangeError(size);
     const total = BigInt(size);
     let start;
