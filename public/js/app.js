@@ -165,7 +165,7 @@ function loadPreferences() {
         metronome: clampNumber(parsed?.volumes?.metronome, 0, 1, DEFAULT_PREFS.volumes.metronome)
       },
       noteSpeedMultiplier: Number(
-        clampNumber(parsed?.noteSpeedMultiplier, 0.6, 2.0, DEFAULT_PREFS.noteSpeedMultiplier).toFixed(2)
+        clampNumber(parsed?.noteSpeedMultiplier, 0.5, 2.5, DEFAULT_PREFS.noteSpeedMultiplier).toFixed(2)
       ),
       calibrationMs: Math.round(clampNumber(parsed?.calibrationMs, -300, 300, DEFAULT_PREFS.calibrationMs))
     };
@@ -311,6 +311,9 @@ const dom = {
   resultLateCount: byId("resultLateCount"),
   resultSubmitBar: byId("resultSubmitBar"),
   resultSubmitStatus: byId("resultSubmitStatus"),
+  resultNicknameRow: byId("resultNicknameRow"),
+  resultPlayerNameInput: byId("resultPlayerNameInput"),
+  resultUpdateNameBtn: byId("resultUpdateNameBtn"),
   resultPrimaryActionBtn: byId("resultPrimaryActionBtn"),
   resultSecondaryActionBtn: byId("resultSecondaryActionBtn"),
   resultBackLibraryBtn: byId("resultBackLibraryBtn"),
@@ -432,6 +435,8 @@ const appState = {
   selectedSongId: null,
   selectedChartId: null,
   chartDetailCache: new Map(), // chartId -> full Chart object
+  chartBestScoreCache: new Map(), // chartId -> ScoreRecord | null
+  chartBestFetchToken: 0,
   scoresToken: 0,
 
   // 当前演奏会话上下文
@@ -536,6 +541,18 @@ function showToast(message, type = "info", durationMs = 3200) {
   }, durationMs);
 }
 
+function blurActiveElement() {
+  if (document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
+}
+
+function isTextInputElement(target) {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
 // ---------------------------------------------------------------------------
 // 视图模式切换
 // ---------------------------------------------------------------------------
@@ -545,6 +562,7 @@ function setStudioMode(nextMode) {
   document.body.classList.add(`mode-${nextMode}`);
 
   if (nextMode === "lobby") {
+    dom.studioHeader.inert = false;
     dom.playHud.hidden = true;
     dom.pauseOverlay.hidden = true;
     dom.resultOverlay.hidden = true;
@@ -552,12 +570,18 @@ function setStudioMode(nextMode) {
     updateLibraryDrawerVisibility();
     startIdleStageLoop();
   } else if (nextMode === "playing") {
+    blurActiveElement();
+    dom.studioHeader.inert = true;
+    dom.libraryDrawer.inert = true;
     stopIdleStageLoop();
     stage.setIdlePreview(false);
     dom.lobbyFloatingDock.hidden = true;
     dom.editorLayer.hidden = true;
     dom.playHud.hidden = false;
   } else if (nextMode === "editor") {
+    blurActiveElement();
+    dom.studioHeader.inert = true;
+    dom.libraryDrawer.inert = true;
     stopIdleStageLoop();
     dom.playHud.hidden = true;
     dom.pauseOverlay.hidden = true;
@@ -570,6 +594,7 @@ function setStudioMode(nextMode) {
 function updateLibraryDrawerVisibility() {
   const isOpen = appState.libraryOpen && appState.mode === "lobby";
   dom.libraryDrawer.classList.toggle("is-collapsed", !isOpen);
+  dom.libraryDrawer.inert = !isOpen;
   dom.toggleLibraryBtn.setAttribute("aria-expanded", String(isOpen));
   dom.toggleLibraryBtnText.textContent = isOpen ? "收起曲库" : "展开曲库";
   dom.lobbyFloatingDock.hidden = appState.mode !== "lobby" || isOpen;
@@ -667,7 +692,7 @@ async function refreshLibrary({ preferSongId = null, preferChartId = null, silen
 
     renderSongList();
     renderSelectedSongDetails();
-    await loadLeaderboardForSelectedChart();
+    await Promise.all([loadBestScoresForSelectedSong(), loadLeaderboardForSelectedChart()]);
   } catch (err) {
     if (!silent) {
       showToast(err?.message || "加载曲库失败，请确认服务正常运行", "error");
@@ -761,6 +786,17 @@ function renderSelectedSongDetails() {
         const diffClass = `diff-${item.difficulty || "custom"}`;
         const noteCount = Number(item.noteCount ?? item.notes?.length ?? 0);
         const isBuiltinDemoChart = song.builtin && item.id === "chart-demo-normal";
+        const bestRec = appState.chartBestScoreCache.get(item.id) || null;
+        const bestBadgesHtml = bestRec
+          ? `<span class="chart-best-cluster">
+               <span class="chart-best-grade grade-${escapeHtml(bestRec.grade || "C")}">${escapeHtml(bestRec.grade || "C")}</span>
+               ${
+                 bestRec.badge && bestRec.badge !== "CLEAR"
+                   ? `<span class="chart-best-badge badge-${escapeHtml(bestRec.badge)}">${escapeHtml(bestRec.badge)}</span>`
+                   : ""
+               }
+             </span>`
+          : "";
 
         return `
           <div
@@ -782,6 +818,7 @@ function renderSelectedSongDetails() {
               </div>
             </div>
             <div class="chart-card-side">
+              ${bestBadgesHtml}
               <span class="chart-level-badge">Lv.${item.level}</span>
               ${
                 isBuiltinDemoChart
@@ -821,24 +858,59 @@ function renderSelectedSongDetails() {
   }
 }
 
+async function loadBestScoresForSelectedSong() {
+  const song = getSelectedSong();
+  const charts = Array.isArray(song?.charts) ? song.charts : [];
+  if (!charts.length) return;
+
+  const token = ++appState.chartBestFetchToken;
+  const results = await Promise.allSettled(
+    charts.map(async (item) => {
+      const data = await apiClient.listScores(item.id, 1);
+      return { chartId: item.id, best: data?.best || null };
+    })
+  );
+
+  if (token !== appState.chartBestFetchToken) return;
+  let updated = false;
+  for (const res of results) {
+    if (res.status !== "fulfilled") continue;
+    const { chartId, best } = res.value;
+    const prev = appState.chartBestScoreCache.get(chartId);
+    if (prev?.id !== best?.id || prev?.score !== best?.score) {
+      appState.chartBestScoreCache.set(chartId, best);
+      updated = true;
+    }
+  }
+  if (updated && appState.mode === "lobby") {
+    renderSelectedSongDetails();
+  }
+}
+
 async function loadLeaderboardForSelectedChart() {
   const chart = getSelectedChartSummary();
   const token = ++appState.scoresToken;
 
   if (!chart) {
     dom.bestScoreCard.hidden = true;
-    dom.leaderboardList.innerHTML = `<div class="leaderboard-empty">选择谱面后查看排行榜纪录。</div>`;
+    dom.leaderboardList.innerHTML = `<div class="leaderboard-empty">选择谱面后查看排行榜记录</div>`;
     return;
   }
 
   try {
     const data = await apiClient.listScores(chart.id, 10);
     if (token !== appState.scoresToken) return;
-    renderLeaderboard(data?.scores || [], data?.best || null);
+    const best = data?.best || null;
+    const prevBest = appState.chartBestScoreCache.get(chart.id);
+    appState.chartBestScoreCache.set(chart.id, best);
+    if (prevBest?.id !== best?.id || prevBest?.score !== best?.score) {
+      renderSelectedSongDetails();
+    }
+    renderLeaderboard(data?.scores || [], best);
   } catch {
     if (token !== appState.scoresToken) return;
     dom.bestScoreCard.hidden = true;
-    dom.leaderboardList.innerHTML = `<div class="leaderboard-empty">暂时无法读取排行榜记录。</div>`;
+    dom.leaderboardList.innerHTML = `<div class="leaderboard-empty">暂时无法读取排行榜记录</div>`;
   }
 }
 
@@ -855,7 +927,7 @@ function renderLeaderboard(scores, best) {
   }
 
   if (!scores.length) {
-    dom.leaderboardList.innerHTML = `<div class="leaderboard-empty">暂无完奏成绩，快来开启首轮演奏吧。</div>`;
+    dom.leaderboardList.innerHTML = `<div class="leaderboard-empty">暂无完奏记录</div>`;
     return;
   }
 
@@ -1014,6 +1086,7 @@ async function startPlaySession({ song, chart, startTimeMs = 0, isPlaytest = fal
     return;
   }
 
+  blurActiveElement();
   closeAllModals();
   dom.pauseOverlay.hidden = true;
   dom.resultOverlay.hidden = true;
@@ -1040,6 +1113,7 @@ async function startPlaySession({ song, chart, startTimeMs = 0, isPlaytest = fal
       noteSpeedMultiplier: appState.prefs.noteSpeedMultiplier,
       inputTarget: dom.stageFrame
     });
+    blurActiveElement();
   } catch (err) {
     showToast(err?.message || "启动演奏引擎失败", "error");
     exitPlayToPreviousView();
@@ -1047,6 +1121,7 @@ async function startPlaySession({ song, chart, startTimeMs = 0, isPlaytest = fal
 }
 
 async function startSelectedChartPlay() {
+  blurActiveElement();
   const song = getSelectedSong();
   const chartSummary = getSelectedChartSummary();
   if (!song || !chartSummary) {
@@ -1073,12 +1148,14 @@ async function startSelectedChartPlay() {
 }
 
 async function restartActivePlay() {
+  blurActiveElement();
   const ctx = appState.activePlayContext;
   if (!ctx) return;
   await startPlaySession(ctx);
 }
 
 function exitPlayToLobby() {
+  blurActiveElement();
   rhythmEngine.stop();
   clearTimeout(appState.keyHintFadeTimer);
   appState.activePlayContext = null;
@@ -1093,6 +1170,7 @@ function exitPlayToLobby() {
 }
 
 function returnFromPlaytestToEditor() {
+  blurActiveElement();
   rhythmEngine.stop();
   clearTimeout(appState.keyHintFadeTimer);
   appState.activePlayContext = null;
@@ -1100,8 +1178,10 @@ function returnFromPlaytestToEditor() {
 
   if (appState.editorInstance) {
     setStudioMode("editor");
-    // 触发一次窗口尺寸同步，确保恢复显示后 Canvas 高清重绘
-    window.dispatchEvent(new Event("resize"));
+    // 在恢复显示后的动画帧中触发窗口尺寸同步，确保 Canvas 重新测量并高清重绘
+    requestAnimationFrame(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
   } else {
     setStudioMode("lobby");
   }
@@ -1160,6 +1240,8 @@ async function handlePlayFinish(result) {
     dom.resultSecondaryActionBtn.dataset.resultAction = "openEditor";
   }
 
+  dom.resultPlayerNameInput.value = appState.prefs.playerName;
+  dom.resultNicknameRow.hidden = isPlaytest;
   dom.resultOverlay.hidden = false;
 
   // 断点试玩或空谱面不提交排行榜
@@ -1170,7 +1252,7 @@ async function handlePlayFinish(result) {
 
   const totalNotes = Array.isArray(chart.notes) ? chart.notes.length : 0;
   if (totalNotes === 0 || result.expectedJudgements <= 0) {
-    dom.resultSubmitStatus.textContent = "空谱面不参与排行榜统计，欢迎前往制谱器编排音符。";
+    dom.resultSubmitStatus.textContent = "当前谱面尚未包含音符，本次演奏不计入排行榜。";
     return;
   }
 
@@ -1187,6 +1269,13 @@ async function handlePlayFinish(result) {
       miss: result.miss,
       maxCombo: result.maxCombo
     });
+
+    if (res?.record) {
+      const prevBest = appState.chartBestScoreCache.get(chart.id);
+      if (res.isNewBest || !prevBest || res.record.score > prevBest.score) {
+        appState.chartBestScoreCache.set(chart.id, res.record);
+      }
+    }
 
     if (res?.isNewBest) {
       dom.resultNewBestBadge.hidden = false;
@@ -1216,7 +1305,7 @@ function ensureEditorInstance() {
 
     async onSaveChart(draftChart) {
       if (!draftChart?.id) {
-        throw new Error("缺少有效的谱面编号，无法保存");
+        throw new Error("当前谱面信息无效，无法保存");
       }
       const res = await apiClient.updateChart(draftChart.id, draftChart);
       const saved = res?.chart || res;
@@ -1260,13 +1349,17 @@ function ensureEditorInstance() {
       try {
         parsed = JSON.parse(text);
       } catch {
-        throw new Error("所选文件不是有效的 JSON 格式");
+        throw new Error("所选谱面文件格式无效，请选择标准谱面文件");
       }
       const songId = appState.editorLoadedSongId || appState.selectedSongId;
       if (!songId) {
         throw new Error("缺少当前所属曲目信息");
       }
-      const res = await apiClient.importChart({ songId, chart: parsed });
+      const rawChart =
+        parsed && typeof parsed === "object" && parsed.chart && typeof parsed.chart === "object"
+          ? parsed.chart
+          : parsed;
+      const res = await apiClient.importChart({ songId, chart: rawChart });
       const imported = res?.chart;
       if (imported) {
         patchChartInSongsCache(imported);
@@ -1629,6 +1722,7 @@ function requestDeleteSelectedSong() {
         await apiClient.deleteSong(song.id);
         for (const c of song.charts || []) {
           appState.chartDetailCache.delete(c.id);
+          appState.chartBestScoreCache.delete(c.id);
         }
         if (appState.editorLoadedSongId === song.id && appState.editorInstance) {
           appState.editorInstance.destroy();
@@ -1662,6 +1756,7 @@ function requestDeleteChart(chartId) {
       try {
         await apiClient.deleteChart(chart.id);
         appState.chartDetailCache.delete(chart.id);
+        appState.chartBestScoreCache.delete(chart.id);
         if (appState.editorLoadedChartId === chart.id && appState.editorInstance) {
           appState.editorInstance.destroy();
           appState.editorInstance = null;
@@ -1853,6 +1948,7 @@ function stopCalibrationWizard() {
 }
 
 async function startCalibrationWizard() {
+  blurActiveElement();
   stopCalibrationWizard();
   appState.calibrationRecommendedMs = null;
   dom.calibrationSamplesList.innerHTML = "";
@@ -1913,6 +2009,7 @@ async function startCalibrationWizard() {
 function bindEvents() {
   // 按车铃互动（大厅与演奏 HUD 均可触发）
   const ringBell = () => {
+    blurActiveElement();
     soundFx.unlock();
     stage.triggerBell();
     soundFx.playBell();
@@ -1968,7 +2065,7 @@ function bindEvents() {
     appState.selectedChartId = song?.charts?.[0]?.id || null;
     renderSongList();
     renderSelectedSongDetails();
-    await loadLeaderboardForSelectedChart();
+    await Promise.all([loadBestScoresForSelectedSong(), loadLeaderboardForSelectedChart()]);
   });
 
   dom.chartList.addEventListener("click", async (event) => {
@@ -2005,20 +2102,56 @@ function bindEvents() {
   dom.openNewChartBtn.addEventListener("click", openNewChartModal);
   dom.deleteSongBtn.addEventListener("click", requestDeleteSelectedSong);
 
-  // 演奏 HUD 按钮
+  // 演奏 HUD 按钮（点击后立即失焦，避免 button 焦点拦截演奏键盘输入）
   dom.hudPauseBtn.addEventListener("click", () => {
+    blurActiveElement();
     const engState = rhythmEngine.getState();
     if (engState === "playing") rhythmEngine.pause();
     else if (engState === "paused") rhythmEngine.resume();
   });
-  dom.hudRestartBtn.addEventListener("click", restartActivePlay);
-  dom.hudBackToEditorBtn.addEventListener("click", returnFromPlaytestToEditor);
+  dom.hudRestartBtn.addEventListener("click", () => {
+    blurActiveElement();
+    restartActivePlay();
+  });
+  dom.hudBackToEditorBtn.addEventListener("click", () => {
+    blurActiveElement();
+    returnFromPlaytestToEditor();
+  });
 
   // 暂停遮罩按钮
-  dom.pauseResumeBtn.addEventListener("click", () => rhythmEngine.resume());
-  dom.pauseRestartBtn.addEventListener("click", restartActivePlay);
-  dom.pauseBackEditorBtn.addEventListener("click", returnFromPlaytestToEditor);
-  dom.pauseExitBtn.addEventListener("click", exitPlayToLobby);
+  dom.pauseResumeBtn.addEventListener("click", () => {
+    blurActiveElement();
+    rhythmEngine.resume();
+  });
+  dom.pauseRestartBtn.addEventListener("click", () => {
+    blurActiveElement();
+    restartActivePlay();
+  });
+  dom.pauseBackEditorBtn.addEventListener("click", () => {
+    blurActiveElement();
+    returnFromPlaytestToEditor();
+  });
+  dom.pauseExitBtn.addEventListener("click", () => {
+    blurActiveElement();
+    exitPlayToLobby();
+  });
+
+  // 结算弹窗玩家昵称快速修改
+  const applyResultNickname = () => {
+    const nextName = sanitizeText(dom.resultPlayerNameInput.value, 60, DEFAULT_PREFS.playerName);
+    appState.prefs.playerName = nextName;
+    dom.resultPlayerNameInput.value = nextName;
+    dom.settingPlayerName.value = nextName;
+    applyPreferencesLive();
+    showToast(`玩家昵称已更新为「${nextName}」，将在后续演奏生效`, "success");
+  };
+  dom.resultUpdateNameBtn.addEventListener("click", applyResultNickname);
+  dom.resultPlayerNameInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      applyResultNickname();
+    }
+  });
 
   // 结算弹窗按钮
   dom.resultPrimaryActionBtn.addEventListener("click", () => {
@@ -2190,7 +2323,7 @@ function bindEvents() {
   });
 
   dom.settingNoteSpeed.addEventListener("input", () => {
-    const val = Number(clampNumber(dom.settingNoteSpeed.value, 0.6, 2.0, 1.0).toFixed(2));
+    const val = Number(clampNumber(dom.settingNoteSpeed.value, 0.5, 2.5, 1.0).toFixed(2));
     appState.prefs.noteSpeedMultiplier = val;
     dom.noteSpeedValue.textContent = `${val.toFixed(2)}x`;
     applyPreferencesLive();
@@ -2214,13 +2347,16 @@ function bindEvents() {
   // 延迟校准向导按钮
   dom.calibrationStartBtn.addEventListener("click", startCalibrationWizard);
   dom.calibrationStopBtn.addEventListener("click", () => {
+    blurActiveElement();
     stopCalibrationWizard();
     dom.calibrationPadTitle.textContent = "校准已停止";
     dom.calibrationPadSub.textContent = "点击「开始校准」重新测算音画偏移";
   });
   dom.calibrationTapPad.addEventListener("pointerdown", (event) => {
     event.preventDefault();
+    blurActiveElement();
     if (appState.calibrationRunner?.isRunning()) {
+      flashCalibrationRing("is-tap");
       appState.calibrationRunner.recordTap(performance.now());
     }
   });
@@ -2233,42 +2369,74 @@ function bindEvents() {
     showToast(`已应用音画延迟校准值：${formatSignedMs(ms, 0)}`, "success");
   });
 
-  // 全局键盘快捷键：改键录制拦截、演奏 Esc 暂停/继续、关闭弹窗
-  window.addEventListener("keydown", (event) => {
-    if (appState.recordingBind) {
-      handleKeyRecordingKeyDown(event);
-      return;
-    }
-
-    if (event.code === "Escape") {
-      // 优先关闭顶层弹窗
-      const openModalEl = [
-        dom.confirmModal,
-        dom.uploadSuccessModal,
-        dom.uploadModal,
-        dom.newChartModal,
-        dom.settingsModal
-      ].find((el) => !el.hidden);
-
-      if (openModalEl) {
-        event.preventDefault();
-        closeModal(openModalEl);
+  // 全局键盘快捷键（捕获阶段优先接管改键录制与延迟校准向导敲击，避免按钮焦点拦截）
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (appState.recordingBind) {
+        handleKeyRecordingKeyDown(event);
         return;
       }
 
-      // 演奏模式下切换暂停/继续
-      if (appState.mode === "playing" && dom.resultOverlay.hidden) {
-        const engState = rhythmEngine.getState();
-        if (engState === "playing") {
+      if (appState.calibrationRunner?.isRunning() && !dom.settingsModal.hidden) {
+        if (event.code === "Escape") {
           event.preventDefault();
-          rhythmEngine.pause();
-        } else if (engState === "paused") {
+          event.stopImmediatePropagation();
+          closeModal(dom.settingsModal);
+          return;
+        }
+        if (
+          !event.repeat &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !event.metaKey &&
+          event.code !== "Tab" &&
+          !event.code.startsWith("Shift") &&
+          !event.code.startsWith("Control") &&
+          !event.code.startsWith("Alt") &&
+          !event.code.startsWith("Meta") &&
+          !isTextInputElement(event.target)
+        ) {
           event.preventDefault();
-          rhythmEngine.resume();
+          event.stopImmediatePropagation();
+          flashCalibrationRing("is-tap");
+          appState.calibrationRunner.recordTap(performance.now());
+          return;
         }
       }
-    }
-  });
+
+      if (event.code === "Escape") {
+        // 优先关闭顶层弹窗
+        const openModalEl = [
+          dom.confirmModal,
+          dom.uploadSuccessModal,
+          dom.uploadModal,
+          dom.newChartModal,
+          dom.settingsModal
+        ].find((el) => !el.hidden);
+
+        if (openModalEl) {
+          event.preventDefault();
+          closeModal(openModalEl);
+          return;
+        }
+
+        // 演奏模式下切换暂停/继续
+        if (appState.mode === "playing" && dom.resultOverlay.hidden) {
+          const engState = rhythmEngine.getState();
+          if (engState === "playing") {
+            event.preventDefault();
+            rhythmEngine.pause();
+          } else if (engState === "paused") {
+            event.preventDefault();
+            blurActiveElement();
+            rhythmEngine.resume();
+          }
+        }
+      }
+    },
+    { capture: true }
+  );
 }
 
 // ---------------------------------------------------------------------------

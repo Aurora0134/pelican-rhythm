@@ -230,6 +230,11 @@
 
               <div class="result-player-bar" id="resultSubmitBar">
                 <span class="result-submit-status" id="resultSubmitStatus">正在同步成绩至排行榜…</span>
+                <div class="result-nickname-row" id="resultNicknameRow">
+                  <label class="result-nickname-label" for="resultPlayerNameInput">玩家昵称</label>
+                  <input type="text" id="resultPlayerNameInput" class="result-nickname-input" maxlength="60" placeholder="海岸骑手" />
+                  <button type="button" class="btn btn-glass btn-xs" id="resultUpdateNameBtn">更新昵称</button>
+                </div>
               </div>
 
               <div class="result-actions">
@@ -319,15 +324,15 @@
             </div>
 
             <div class="leaderboard-list" id="leaderboardList">
-              <div class="leaderboard-empty">暂无完奏成绩，快来开启首轮演奏吧。</div>
+              <div class="leaderboard-empty">暂无完奏记录</div>
             </div>
           </section>
         </div>
       </aside>
     </main>
 
-    <!-- ==================== 全屏内嵌制谱器层（试玩时隐藏保活） ==================== -->
-    <section class="editor-layer" id="editorLayer" aria-label="内嵌制谱工作室" hidden>
+    <!-- ==================== 全屏制谱工作室层（试玩时隐藏保活） ==================== -->
+    <section class="editor-layer" id="editorLayer" aria-label="制谱工作室" hidden>
       <div class="editor-mount" id="editorMount"></div>
     </section>
 
@@ -442,11 +447,11 @@
         </div>
         <div class="modal-body">
           <p class="confirm-message">
-            你可以现在立刻进入内嵌制谱器，借助音频波形与实时录谱快速编排双轨节拍，或留在曲库继续整理。
+            可立即进入制谱工作室编排双轨节拍，或返回曲库继续管理。
           </p>
           <div class="modal-footer">
-            <button type="button" class="btn btn-glass" data-close-modal="uploadSuccessModal">留在曲库</button>
-            <button type="button" class="btn btn-primary" id="uploadGoEditorBtn">立刻进入制谱器</button>
+            <button type="button" class="btn btn-glass" data-close-modal="uploadSuccessModal">返回曲库</button>
+            <button type="button" class="btn btn-primary" id="uploadGoEditorBtn">进入制谱工作室</button>
           </div>
         </div>
       </div>
@@ -583,7 +588,7 @@
                   <label for="settingNoteSpeed">全局音符流速倍率</label>
                   <span id="noteSpeedValue">1.00x</span>
                 </div>
-                <input type="range" id="settingNoteSpeed" min="0.6" max="2.0" step="0.05" value="1.0" />
+                <input type="range" id="settingNoteSpeed" min="0.5" max="2.5" step="0.05" value="1.0" />
               </div>
 
               <div class="slider-row">
@@ -605,7 +610,7 @@
             <div class="calibration-stage">
               <div class="calibration-pulse-wrap">
                 <div class="calibration-ring" id="calibrationRing"></div>
-                <button type="button" class="calibration-pad" id="calibrationTapPad">
+                <button type="button" class="calibration-pad" id="calibrationTapPad" tabindex="-1">
                   <span class="calibration-pad-title" id="calibrationPadTitle">等待开始</span>
                   <span class="calibration-pad-sub" id="calibrationPadSub">点击此区域或按空格键跟随节拍敲击</span>
                 </button>
