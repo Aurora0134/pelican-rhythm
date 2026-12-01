@@ -94,6 +94,7 @@ export function createRhythmEngine({
   let audioAnchorRawMs = 0;
   let audioAnchorPerf = 0;
   let audioStarted = false;
+  let audioFallbackMonotonic = false;
   let rafId = null;
 
   // Runtime notes & counters
@@ -326,8 +327,15 @@ export function createRhythmEngine({
   }
 
   // ---------- Audio Clock Smoothing & Drift Correction ----------
+  function activateAudioFallback(expectedToken) {
+    if (expectedToken !== sessionToken) return;
+    audioFallbackMonotonic = true;
+    audioAnchorPerf = performance.now();
+    audioAnchorRawMs = chartTimeMs;
+  }
+
   function syncClockFromAudio(nowPerf) {
-    if (!audioEl) {
+    if (!audioEl || audioFallbackMonotonic) {
       const dtMs = (nowPerf - lastFramePerf) * playbackRate;
       chartTimeMs += dtMs;
       return;
@@ -341,15 +349,18 @@ export function createRhythmEngine({
       const targetAudioMs = chartTimeMs + offsetShift;
       if (targetAudioMs >= 0) {
         audioStarted = true;
+        const playToken = sessionToken;
         try {
           audioEl.playbackRate = playbackRate;
           audioEl.currentTime = targetAudioMs / 1000;
           const playPromise = audioEl.play();
           if (playPromise && typeof playPromise.catch === "function") {
-            playPromise.catch(() => {});
+            playPromise.catch(() => {
+              activateAudioFallback(playToken);
+            });
           }
         } catch {
-          // Ignore seek/play edge error and fall back to monotonic clock
+          activateAudioFallback(playToken);
         }
         lastRawAudioSec = audioEl.currentTime;
         audioAnchorRawMs = lastRawAudioSec * 1000 - offsetShift;
@@ -771,7 +782,7 @@ export function createRhythmEngine({
     }
 
     // Completion check
-    const audioDone = !audioEl || (audioStarted && audioEl.ended);
+    const audioDone = !audioEl || audioFallbackMonotonic || (audioStarted && audioEl.ended);
     const passedEnd = chartTimeMs >= endTargetMs;
     if (!anyUnresolved && (passedEnd || audioDone)) {
       finishSession();
@@ -821,6 +832,7 @@ export function createRhythmEngine({
     }
 
     stop();
+    audioFallbackMonotonic = false;
     const token = ++sessionToken;
 
     if (soundFx && typeof soundFx.unlock === "function") {
@@ -860,26 +872,38 @@ export function createRhythmEngine({
     if (audioEl) {
       const targetAudio = audioEl;
       targetAudio.playbackRate = playbackRate;
-      if (targetAudio.readyState < 1) {
+      if (targetAudio.error) {
+        activateAudioFallback(token);
+      } else if (targetAudio.readyState < 1) {
         await new Promise((resolve) => {
           let settled = false;
           let timer = null;
-          const done = () => {
-            if (settled) return;
-            settled = true;
+          const cleanup = () => {
             if (timer !== null) {
               clearTimeout(timer);
               timer = null;
             }
-            targetAudio.removeEventListener("loadedmetadata", done);
-            targetAudio.removeEventListener("canplay", done);
-            targetAudio.removeEventListener("error", done);
+            targetAudio.removeEventListener("loadedmetadata", onReady);
+            targetAudio.removeEventListener("canplay", onReady);
+            targetAudio.removeEventListener("error", onError);
+          };
+          const onReady = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
             resolve();
           };
-          targetAudio.addEventListener("loadedmetadata", done, { once: true });
-          targetAudio.addEventListener("canplay", done, { once: true });
-          targetAudio.addEventListener("error", done, { once: true });
-          timer = setTimeout(done, 1800);
+          const onError = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            activateAudioFallback(token);
+            resolve();
+          };
+          targetAudio.addEventListener("loadedmetadata", onReady, { once: true });
+          targetAudio.addEventListener("canplay", onReady, { once: true });
+          targetAudio.addEventListener("error", onError, { once: true });
+          timer = setTimeout(onReady, 1800);
         });
       }
       if (token !== sessionToken) return;
@@ -957,13 +981,13 @@ export function createRhythmEngine({
       }
       if (token !== sessionToken || state !== "paused") return;
 
-      if (audioEl && audioStarted) {
+      if (audioEl && audioStarted && !audioFallbackMonotonic) {
         const targetAudio = audioEl;
         try {
           targetAudio.playbackRate = playbackRate;
           await targetAudio.play();
         } catch {
-          // ignore
+          activateAudioFallback(token);
         }
         if (token !== sessionToken || state !== "paused") {
           if (targetAudio && !targetAudio.paused) {
@@ -1000,6 +1024,7 @@ export function createRhythmEngine({
     runtimeNotes = [];
     stats = createEmptyStats();
     audioStarted = false;
+    audioFallbackMonotonic = false;
     if (stage && typeof stage.resetEffects === "function") {
       stage.resetEffects();
     }
