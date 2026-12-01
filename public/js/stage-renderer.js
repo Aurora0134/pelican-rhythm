@@ -1,6 +1,7 @@
 // 落日海岸双轨舞台渲染器：2-Bone IK 鹈鹕单车动画、角色打击联动、
 // DOM 对象池音符/长按丝带/双押星弦渲染、几何冲击波与判定飘字特效。
 
+import { DUAL_SYNC_WINDOW_MS } from "/shared/chart-schema.js";
 import { STAGE_LAYOUT, createStageSvgMarkup } from "./stage-markup.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -929,7 +930,7 @@ export function createPelicanStage(svgEl) {
       for (let l = 0; l < dualCandidatesLower.length; l++) {
         if (usedLower.has(l)) continue;
         const lo = dualCandidatesLower[l];
-        if (Math.abs(up.timeMs - lo.timeMs) <= 22) {
+        if (Math.abs(up.timeMs - lo.timeMs) <= DUAL_SYNC_WINDOW_MS) {
           usedLower.add(l);
           const dNode = acquireDualNode(dualIdx++);
           if (!dNode.visible) {

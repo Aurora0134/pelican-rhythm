@@ -10,6 +10,7 @@ function clamp01(value, fallback) {
 
 export function createSoundFx(initialVolumes = {}) {
   let audioCtx = null;
+  let limiterNode = null;
   let masterGain = null;
   let sfxGain = null;
   let metronomeGain = null;
@@ -32,8 +33,21 @@ export function createSoundFx(initialVolumes = {}) {
     sfxGain = audioCtx.createGain();
     metronomeGain = audioCtx.createGain();
 
-    sfxGain.connect(masterGain);
-    metronomeGain.connect(masterGain);
+    // Lightweight DynamicsCompressorNode limiter before masterGain to prevent clipping on dense dual chords
+    if (typeof audioCtx.createDynamicsCompressor === "function") {
+      limiterNode = audioCtx.createDynamicsCompressor();
+      limiterNode.threshold.setValueAtTime(-10, audioCtx.currentTime);
+      limiterNode.knee.setValueAtTime(12, audioCtx.currentTime);
+      limiterNode.ratio.setValueAtTime(8, audioCtx.currentTime);
+      limiterNode.attack.setValueAtTime(0.002, audioCtx.currentTime);
+      limiterNode.release.setValueAtTime(0.08, audioCtx.currentTime);
+      sfxGain.connect(limiterNode);
+      metronomeGain.connect(limiterNode);
+      limiterNode.connect(masterGain);
+    } else {
+      sfxGain.connect(masterGain);
+      metronomeGain.connect(masterGain);
+    }
     masterGain.connect(audioCtx.destination);
 
     applyGains();
@@ -121,6 +135,14 @@ export function createSoundFx(initialVolumes = {}) {
 
     osc.connect(gain);
     gain.connect(dest);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     osc.start(startTime);
     osc.stop(startTime + attack + decay + 0.015);
   }
@@ -142,6 +164,15 @@ export function createSoundFx(initialVolumes = {}) {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(dest);
+    src.onended = () => {
+      try {
+        src.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
     src.start(startTime);
     src.stop(startTime + duration + 0.01);
   }
@@ -350,8 +381,9 @@ export function createSoundFx(initialVolumes = {}) {
     }
 
     const now = ctx.currentTime + 0.001;
+    const calDest = limiterNode || masterGain;
     // Short sharp calibration pulse for accurate human reaction measurement
-    scheduleTone(masterGain, {
+    scheduleTone(calDest, {
       type: "sine",
       freqStart: 1000,
       freqEnd: 1000,
@@ -360,7 +392,7 @@ export function createSoundFx(initialVolumes = {}) {
       decay: 0.032,
       peakGain: 0.34
     });
-    scheduleTone(masterGain, {
+    scheduleTone(calDest, {
       type: "triangle",
       freqStart: 2000,
       freqEnd: 1800,

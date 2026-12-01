@@ -26,6 +26,7 @@ const HOLD_TICK_INTERVAL_MS = 125;
 const PRE_ROLL_MS = 1200;
 const POST_ROLL_MS = 950;
 const BASE_APPROACH_MS = 1550;
+const MAX_AUDIO_EXTRAPOLATION_MS = 120;
 
 function normalizeKeyBindings(bindings = {}) {
   const upper = Array.isArray(bindings.upper) && bindings.upper.length > 0
@@ -48,8 +49,14 @@ function classifyTapDelta(absDeltaMs) {
 
 function isInteractiveInputTarget(target) {
   if (!target || typeof target !== "object") return false;
+  if (
+    typeof target.closest === "function" &&
+    target.closest("input,textarea,select,button,a,[contenteditable='true']")
+  ) {
+    return true;
+  }
   const tag = String(target.tagName || "").toUpperCase();
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON") {
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A") {
     return true;
   }
   return Boolean(target.isContentEditable);
@@ -63,6 +70,8 @@ export function createRhythmEngine({
   onStateChange
 } = {}) {
   let state = "idle"; // "idle" | "playing" | "paused" | "finished"
+  let sessionToken = 0;
+  let isResuming = false;
   let activeChart = null;
   let activeSong = null;
   let audioEl = null;
@@ -355,6 +364,11 @@ export function createRhythmEngine({
       return;
     }
 
+    if (audioEl.paused) {
+      audioAnchorPerf = nowPerf;
+      return;
+    }
+
     const rawSec = audioEl.currentTime;
     const offsetShift = getOffsetShiftMs();
 
@@ -365,8 +379,18 @@ export function createRhythmEngine({
       audioAnchorPerf = nowPerf;
     }
 
+    // Cap extrapolation during buffering stalls so notes never drift ahead and snap back
+    const sinceAnchorMs = nowPerf - audioAnchorPerf;
+    if (sinceAnchorMs > MAX_AUDIO_EXTRAPOLATION_MS) {
+      const cappedMs = audioAnchorRawMs + MAX_AUDIO_EXTRAPOLATION_MS * playbackRate;
+      if (chartTimeMs > cappedMs) {
+        chartTimeMs = cappedMs;
+      }
+      return;
+    }
+
     // Micro-interpolated high-resolution time between coarse audio.currentTime ticks
-    const estimatedMs = audioAnchorRawMs + (nowPerf - audioAnchorPerf) * playbackRate;
+    const estimatedMs = audioAnchorRawMs + sinceAnchorMs * playbackRate;
     const drift = estimatedMs - chartTimeMs;
 
     if (Math.abs(drift) > 85) {
@@ -448,6 +472,55 @@ export function createRhythmEngine({
     emitHud(true);
   }
 
+  function settleReleasedHold(note) {
+    const remainingMs = note.endTimeMs - chartTimeMs;
+    note.tailJudged = true;
+    note.holdInputId = null;
+
+    if (remainingMs <= HOLD_TAIL_PERFECT_MS) {
+      note.state = "hit";
+      recordJudgement("perfect", {
+        lane: note.lane,
+        isDual: false,
+        isHoldTail: true
+      });
+    } else if (remainingMs <= HOLD_TAIL_GOOD_EARLY_MS) {
+      note.state = "hit";
+      recordJudgement("good", {
+        lane: note.lane,
+        deltaMs: -remainingMs,
+        isDual: false,
+        isHoldTail: true
+      });
+    } else {
+      note.state = "missed";
+      recordJudgement("miss", {
+        lane: note.lane,
+        isDual: false,
+        isHoldTail: true
+      });
+    }
+  }
+
+  function reconcileActiveHolds() {
+    let changed = false;
+    for (let i = 0; i < runtimeNotes.length; i++) {
+      const note = runtimeNotes[i];
+      if (note.state !== "holding") continue;
+
+      const laneSet = pressedInputsByLane[note.lane];
+      if (laneSet.size === 0) {
+        settleReleasedHold(note);
+        changed = true;
+      } else if (!laneSet.has(note.holdInputId)) {
+        note.holdInputId = laneSet.values().next().value;
+      }
+    }
+    if (changed) {
+      emitHud(true);
+    }
+  }
+
   function handleLaneRelease(lane, inputId) {
     const laneSet = pressedInputsByLane[lane];
     laneSet.delete(inputId);
@@ -469,33 +542,7 @@ export function createRhythmEngine({
         continue;
       }
 
-      // Evaluate early release vs tail completion window
-      const remainingMs = note.endTimeMs - chartTimeMs;
-      note.tailJudged = true;
-
-      if (remainingMs <= HOLD_TAIL_PERFECT_MS) {
-        note.state = "hit";
-        recordJudgement("perfect", {
-          lane,
-          isDual: false,
-          isHoldTail: true
-        });
-      } else if (remainingMs <= HOLD_TAIL_GOOD_EARLY_MS) {
-        note.state = "hit";
-        recordJudgement("good", {
-          lane,
-          deltaMs: -remainingMs,
-          isDual: false,
-          isHoldTail: true
-        });
-      } else {
-        note.state = "missed";
-        recordJudgement("miss", {
-          lane,
-          isDual: false,
-          isHoldTail: true
-        });
-      }
+      settleReleasedHold(note);
       emitHud(true);
     }
   }
@@ -526,24 +573,34 @@ export function createRhythmEngine({
           anyUnresolved = true;
         }
       } else if (note.state === "holding") {
-        if (chartTimeMs >= note.endTimeMs) {
-          note.tailJudged = true;
-          note.state = "hit";
-          recordJudgement("perfect", {
-            lane: note.lane,
-            isDual: false,
-            isHoldTail: true
-          });
+        const laneSet = pressedInputsByLane[note.lane];
+        if (laneSet.size === 0) {
+          settleReleasedHold(note);
           emitHud(true);
         } else {
-          anyUnresolved = true;
-          if (note.lane === "upper") holdingUpper = true;
-          else holdingLower = true;
+          if (!laneSet.has(note.holdInputId)) {
+            note.holdInputId = laneSet.values().next().value;
+          }
+          if (chartTimeMs >= note.endTimeMs) {
+            note.tailJudged = true;
+            note.holdInputId = null;
+            note.state = "hit";
+            recordJudgement("perfect", {
+              lane: note.lane,
+              isDual: false,
+              isHoldTail: true
+            });
+            emitHud(true);
+          } else {
+            anyUnresolved = true;
+            if (note.lane === "upper") holdingUpper = true;
+            else holdingLower = true;
 
-          if (chartTimeMs >= note.nextHoldTickMs) {
-            note.nextHoldTickMs += HOLD_TICK_INTERVAL_MS;
-            if (soundFx && typeof soundFx.playHoldTick === "function") {
-              soundFx.playHoldTick(note.lane);
+            if (chartTimeMs >= note.nextHoldTickMs) {
+              note.nextHoldTickMs += HOLD_TICK_INTERVAL_MS;
+              if (soundFx && typeof soundFx.playHoldTick === "function") {
+                soundFx.playHoldTick(note.lane);
+              }
             }
           }
         }
@@ -764,9 +821,11 @@ export function createRhythmEngine({
     }
 
     stop();
+    const token = ++sessionToken;
 
     if (soundFx && typeof soundFx.unlock === "function") {
       await soundFx.unlock();
+      if (token !== sessionToken) return;
     }
 
     activeChart = chart;
@@ -799,21 +858,31 @@ export function createRhythmEngine({
     }
 
     if (audioEl) {
-      audioEl.playbackRate = playbackRate;
-      if (audioEl.readyState < 1) {
+      const targetAudio = audioEl;
+      targetAudio.playbackRate = playbackRate;
+      if (targetAudio.readyState < 1) {
         await new Promise((resolve) => {
+          let settled = false;
+          let timer = null;
           const done = () => {
-            audioEl.removeEventListener("loadedmetadata", done);
-            audioEl.removeEventListener("canplay", done);
-            audioEl.removeEventListener("error", done);
+            if (settled) return;
+            settled = true;
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            targetAudio.removeEventListener("loadedmetadata", done);
+            targetAudio.removeEventListener("canplay", done);
+            targetAudio.removeEventListener("error", done);
             resolve();
           };
-          audioEl.addEventListener("loadedmetadata", done, { once: true });
-          audioEl.addEventListener("canplay", done, { once: true });
-          audioEl.addEventListener("error", done, { once: true });
-          setTimeout(done, 1800);
+          targetAudio.addEventListener("loadedmetadata", done, { once: true });
+          targetAudio.addEventListener("canplay", done, { once: true });
+          targetAudio.addEventListener("error", done, { once: true });
+          timer = setTimeout(done, 1800);
         });
       }
+      if (token !== sessionToken) return;
     }
 
     const lastNoteEnd = runtimeNotes.reduce(
@@ -878,26 +947,53 @@ export function createRhythmEngine({
   }
 
   async function resume() {
-    if (state !== "paused") return;
-    if (soundFx && typeof soundFx.unlock === "function") {
-      await soundFx.unlock();
-    }
-    lastFramePerf = performance.now();
-    audioAnchorPerf = lastFramePerf;
-    audioAnchorRawMs = chartTimeMs;
-    if (audioEl && audioStarted) {
-      try {
-        audioEl.playbackRate = playbackRate;
-        await audioEl.play();
-      } catch {
-        // ignore
+    if (state !== "paused" || isResuming) return;
+    isResuming = true;
+    const token = sessionToken;
+
+    try {
+      if (soundFx && typeof soundFx.unlock === "function") {
+        await soundFx.unlock();
       }
+      if (token !== sessionToken || state !== "paused") return;
+
+      if (audioEl && audioStarted) {
+        const targetAudio = audioEl;
+        try {
+          targetAudio.playbackRate = playbackRate;
+          await targetAudio.play();
+        } catch {
+          // ignore
+        }
+        if (token !== sessionToken || state !== "paused") {
+          if (targetAudio && !targetAudio.paused) {
+            try {
+              targetAudio.pause();
+            } catch {
+              // ignore
+            }
+          }
+          return;
+        }
+      }
+
+      lastFramePerf = performance.now();
+      audioAnchorPerf = lastFramePerf;
+      audioAnchorRawMs = chartTimeMs;
+      lastRawAudioSec = audioEl ? audioEl.currentTime : -1;
+
+      setState("playing");
+      reconcileActiveHolds();
+      emitHud(true);
+      rafId = requestAnimationFrame(tick);
+    } finally {
+      isResuming = false;
     }
-    setState("playing");
-    rafId = requestAnimationFrame(tick);
   }
 
   function stop() {
+    sessionToken += 1;
+    isResuming = false;
     stopLoop();
     detachInputListeners();
     cleanupAudio();
