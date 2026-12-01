@@ -1,0 +1,237 @@
+// 共享契约、校验与评级计算模块（Node.js 后端与浏览器前端共用）
+
+export const CHART_VERSION = 1;
+export const VALID_LANES = Object.freeze(["upper", "lower"]);
+export const VALID_NOTE_TYPES = Object.freeze(["tap", "hold"]);
+export const VALID_DIFFICULTIES = Object.freeze(["easy", "normal", "hard", "master", "custom"]);
+export const MIN_HOLD_DURATION_MS = 120;
+export const MIN_SAME_LANE_GAP_MS = 40;
+export const DUAL_SYNC_WINDOW_MS = 18;
+
+export const JUDGEMENT_WINDOWS_MS = Object.freeze({
+  perfect: 45,
+  great: 90,
+  good: 135,
+  miss: 150
+});
+
+export const SCORE_WEIGHTS = Object.freeze({
+  perfect: 1.0,
+  great: 0.72,
+  good: 0.4,
+  miss: 0
+});
+
+export const ALLOWED_AUDIO_EXTENSIONS = Object.freeze([
+  ".mp3",
+  ".wav",
+  ".ogg",
+  ".m4a",
+  ".webm"
+]);
+
+export const MAX_AUDIO_SIZE_BYTES = 50 * 1024 * 1024;
+
+export function clampNumber(value, min, max, fallback) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+export function sanitizeText(value, maxLength = 120, fallback = "") {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim().replace(/[\r\n\t]+/g, " ");
+  if (!trimmed) return fallback;
+  return trimmed.slice(0, maxLength);
+}
+
+export function normalizeNote(raw, index = 0) {
+  const lane = VALID_LANES.includes(raw?.lane) ? raw.lane : null;
+  const type = VALID_NOTE_TYPES.includes(raw?.type) ? raw.type : null;
+  const timeMs = Number(raw?.timeMs);
+  const rawDuration = raw?.durationMs === undefined ? 0 : Number(raw.durationMs);
+  const durationMs = type === "tap" ? 0 : rawDuration;
+  const id = sanitizeText(raw?.id, 64, `note-${index + 1}`);
+
+  return {
+    id,
+    lane,
+    type,
+    timeMs: Number.isFinite(timeMs) ? Math.round(timeMs) : NaN,
+    durationMs: Number.isFinite(durationMs) ? Math.round(durationMs) : NaN
+  };
+}
+
+export function validateNotes(rawNotes) {
+  const errors = [];
+  if (!Array.isArray(rawNotes)) {
+    return { valid: false, errors: ["音符列表必须为数组"], notes: [] };
+  }
+  if (rawNotes.length > 10000) {
+    return { valid: false, errors: ["单张谱面音符数量不能超过 10000 个"], notes: [] };
+  }
+
+  const normalized = [];
+  const seenIds = new Set();
+
+  for (let i = 0; i < rawNotes.length; i++) {
+    const note = normalizeNote(rawNotes[i], i);
+    if (!note.lane) {
+      errors.push(`第 ${i + 1} 个音符轨道无效（仅支持 upper 或 lower）`);
+      continue;
+    }
+    if (!note.type) {
+      errors.push(`第 ${i + 1} 个音符类型无效（仅支持 tap 或 hold）`);
+      continue;
+    }
+    if (!Number.isFinite(note.timeMs) || note.timeMs < 0 || note.timeMs > 3600000) {
+      errors.push(`第 ${i + 1} 个音符时间无效（需在 0 至 3600000 毫秒之间）`);
+      continue;
+    }
+    if (note.type === "tap") {
+      note.durationMs = 0;
+    } else if (!Number.isFinite(note.durationMs) || note.durationMs < MIN_HOLD_DURATION_MS || note.durationMs > 120000) {
+      errors.push(`第 ${i + 1} 个长按音符时长无效（需在 ${MIN_HOLD_DURATION_MS} 至 120000 毫秒之间）`);
+      continue;
+    }
+
+    if (seenIds.has(note.id)) {
+      note.id = `${note.id}-${i + 1}`;
+    }
+    seenIds.add(note.id);
+    normalized.push(note);
+  }
+
+  normalized.sort((a, b) => {
+    if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
+    if (a.lane !== b.lane) return a.lane === "upper" ? -1 : 1;
+    return a.id.localeCompare(b.id);
+  });
+
+  // 同轨重叠与最小间距校验
+  const lastEndByLane = { upper: -Infinity, lower: -Infinity };
+  for (const note of normalized) {
+    const prevEnd = lastEndByLane[note.lane];
+    if (note.timeMs < prevEnd + MIN_SAME_LANE_GAP_MS) {
+      errors.push(
+        `轨道 ${note.lane} 在 ${note.timeMs}ms 处存在重叠或间隔过近的音符（最小间隔 ${MIN_SAME_LANE_GAP_MS}ms）`
+      );
+      if (errors.length >= 20) break;
+    }
+    const endTime = note.type === "hold" ? note.timeMs + note.durationMs : note.timeMs;
+    lastEndByLane[note.lane] = Math.max(prevEnd, endTime);
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    notes: normalized
+  };
+}
+
+export function validateChartPayload(payload, { requireSongId = true } = {}) {
+  const errors = [];
+  if (!payload || typeof payload !== "object") {
+    return { valid: false, errors: ["谱面数据必须为对象"], chart: null };
+  }
+
+  const songId = sanitizeText(payload.songId, 80, "");
+  if (requireSongId && !songId) {
+    errors.push("缺少有效的所属曲目编号（songId）");
+  }
+
+  const name = sanitizeText(payload.name, 80, "Standard");
+  const difficulty = VALID_DIFFICULTIES.includes(payload.difficulty) ? payload.difficulty : "custom";
+  const level = Math.round(clampNumber(payload.level, 1, 15, 5));
+  const author = sanitizeText(payload.author, 60, "工作室创作者");
+  const bpm = Number(payload.bpm);
+  if (!Number.isFinite(bpm) || bpm < 30 || bpm > 320) {
+    errors.push("BPM 必须为 30 至 320 之间的数字");
+  }
+  const offsetMs = Math.round(clampNumber(payload.offsetMs, -10000, 10000, 0));
+  const noteSpeed = Number(clampNumber(payload.noteSpeed, 0.5, 2.5, 1.0).toFixed(2));
+
+  const noteResult = validateNotes(payload.notes ?? []);
+  if (!noteResult.valid) {
+    errors.push(...noteResult.errors);
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors, chart: null };
+  }
+
+  return {
+    valid: true,
+    errors: [],
+    chart: {
+      songId,
+      name,
+      difficulty,
+      level,
+      author,
+      bpm: Number(bpm.toFixed(2)),
+      offsetMs,
+      noteSpeed,
+      version: CHART_VERSION,
+      notes: noteResult.notes
+    }
+  };
+}
+
+export function computeDualPairs(notes) {
+  const dualIds = new Set();
+  const pairs = [];
+  for (let i = 0; i < notes.length; i++) {
+    const a = notes[i];
+    for (let j = i + 1; j < notes.length; j++) {
+      const b = notes[j];
+      if (b.timeMs - a.timeMs > DUAL_SYNC_WINDOW_MS) break;
+      if (a.lane !== b.lane) {
+        dualIds.add(a.id);
+        dualIds.add(b.id);
+        pairs.push({
+          upper: a.lane === "upper" ? a : b,
+          lower: a.lane === "lower" ? a : b,
+          timeMs: Math.round((a.timeMs + b.timeMs) / 2)
+        });
+      }
+    }
+  }
+  return { dualIds, pairs };
+}
+
+export function computeAccuracy({ perfect = 0, great = 0, good = 0, miss = 0 }) {
+  const total = perfect + great + good + miss;
+  if (total <= 0) return 100;
+  const weighted =
+    perfect * SCORE_WEIGHTS.perfect +
+    great * SCORE_WEIGHTS.great +
+    good * SCORE_WEIGHTS.good;
+  return Number(((weighted / total) * 100).toFixed(2));
+}
+
+export function computeGrade(accuracy) {
+  if (accuracy >= 95) return "S";
+  if (accuracy >= 88) return "A";
+  if (accuracy >= 78) return "B";
+  return "C";
+}
+
+export function computeBadge({ perfect = 0, great = 0, good = 0, miss = 0 }) {
+  const total = perfect + great + good + miss;
+  if (total > 0 && miss === 0 && good === 0 && great === 0) return "AP";
+  if (total > 0 && miss === 0) return "FC";
+  return "CLEAR";
+}
+
+export function computeScoreFromCounts({ perfect = 0, great = 0, good = 0, miss = 0, maxCombo = 0 }) {
+  const total = perfect + great + good + miss;
+  if (total <= 0) return 0;
+  const accuracyRatio =
+    (perfect * SCORE_WEIGHTS.perfect +
+      great * SCORE_WEIGHTS.great +
+      good * SCORE_WEIGHTS.good) /
+    total;
+  const comboRatio = Math.min(1, Math.max(0, maxCombo / total));
+  return Math.round(accuracyRatio * 900000 + comboRatio * 100000);
+}
