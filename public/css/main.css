@@ -497,7 +497,7 @@ body.mode-playing .stage-frame {
   pointer-events: none;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   z-index: 15;
 }
 
@@ -729,6 +729,7 @@ body.mode-playing .stage-frame {
 /* 演奏底部极轻键位提示条 */
 .hud-key-strip {
   align-self: center;
+  margin-top: auto;
   margin-bottom: 12px;
   padding: 5px 14px;
   border-radius: var(--radius-pill);

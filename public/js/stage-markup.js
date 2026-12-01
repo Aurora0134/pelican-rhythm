@@ -5,16 +5,16 @@
 export const STAGE_LAYOUT = Object.freeze({
   viewBoxWidth: 1200,
   viewBoxHeight: 675,
-  judgeX: 392,
-  spawnX: 1240,
-  upperY: 252,
+  judgeX: 432,
+  spawnX: 1244,
+  upperY: 248,
   lowerY: 446,
-  heroBaseX: 256,
+  heroBaseX: 234,
   heroBaseY: 486,
-  heroScale: 0.78,
+  heroScale: 0.76,
   noteRadius: 27,
   holdRibbonHeight: 24,
-  trackTravelDistance: 848
+  trackTravelDistance: 812
 });
 
 export function createStageSvgMarkup({ wrapSvg = false } = {}) {
