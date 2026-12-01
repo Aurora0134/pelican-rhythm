@@ -14,7 +14,7 @@ const STATUS_MESSAGES = Object.freeze({
   422: "谱面数据校验未通过",
   429: "请求过于频繁，请稍后再试",
   500: "服务暂时出现异常，请稍后重试",
-  502: "服务网关暂时不可用",
+  502: "服务暂时不可用，请稍后重试",
   503: "服务正在维护或启动中，请稍后重试"
 });
 
@@ -29,7 +29,7 @@ export class ApiError extends Error {
 }
 
 function defaultMessageForStatus(status) {
-  return STATUS_MESSAGES[status] || `请求失败（状态码 ${status}）`;
+  return STATUS_MESSAGES[status] || "请求未能完成，请稍后重试";
 }
 
 async function parseResponseBody(response) {

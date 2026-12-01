@@ -337,8 +337,8 @@ function buildEditorMarkup() {
           </div>
 
           <div class="pe-btn-group">
-            <button type="button" class="pe-btn pe-btn-secondary" data-action="import" title="导入谱面 JSON">导入 JSON</button>
-            <button type="button" class="pe-btn pe-btn-secondary" data-action="export" title="导出标准谱面 JSON">导出 JSON</button>
+            <button type="button" class="pe-btn pe-btn-secondary" data-action="import" title="导入谱面文件">导入谱面</button>
+            <button type="button" class="pe-btn pe-btn-secondary" data-action="export" title="导出标准谱面文件">导出谱面</button>
           </div>
 
           <button type="button" class="pe-btn pe-btn-save" data-action="save" title="保存谱面 (Ctrl+S)">
@@ -380,7 +380,7 @@ function buildEditorMarkup() {
         <div class="pe-tool-cluster pe-zoom-cluster">
           <span class="pe-cluster-label">缩放</span>
           <input type="range" class="pe-range" data-el="zoomSlider" min="${MIN_PX_PER_SEC}" max="${MAX_PX_PER_SEC}" step="10" value="${DEFAULT_PX_PER_SEC}" aria-label="时间轴缩放" />
-          <span class="pe-zoom-readout" data-el="zoomReadout">${DEFAULT_PX_PER_SEC} px/s</span>
+          <span class="pe-zoom-readout" data-el="zoomReadout">100%</span>
         </div>
 
         <div class="pe-tool-cluster pe-transport-cluster">
@@ -769,18 +769,22 @@ export function createChartEditor(containerEl, options = {}) {
     validationErrors: [],
     firstConflictTimeMs: null,
 
-    // 撤销 / 重做栈
+    // 撤销 / 重做栈与保存版本追踪
     undoStack: [],
     redoStack: [],
+    currentRevision: 0,
+    savedRevision: 0,
+    nextRevisionId: 1,
 
     // 测速器
     tapTempoTimes: [],
     suggestedBpm: null,
 
-    // 实时录谱按住中的音符（lane -> { startMs, currentEndMs, code }）
+    // 实时录谱按住中的音符（lane -> { startMs, code }）
     liveHoldMap: { upper: null, lower: null },
 
     // 画布尺寸与交互状态
+    canvasDpr: 1,
     mainWidth: 800,
     mainHeight: 380,
     overviewWidth: 800,
@@ -900,8 +904,13 @@ export function createChartEditor(containerEl, options = {}) {
   // ---------------------------------------------------------------------------
   // 历史记录（Undo / Redo）与 Dirty 状态
   // ---------------------------------------------------------------------------
+  function formatZoomPercent(pxPerSec) {
+    return `${Math.round((pxPerSec / DEFAULT_PX_PER_SEC) * 100)}%`;
+  }
+
   function captureSnapshot() {
     return {
+      revision: state.currentRevision,
       name: state.chart.name,
       difficulty: state.chart.difficulty,
       level: state.chart.level,
@@ -914,6 +923,7 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function restoreSnapshot(snap) {
+    state.currentRevision = snap.revision ?? state.nextRevisionId++;
     state.chart.name = snap.name;
     state.chart.difficulty = snap.difficulty;
     state.chart.level = snap.level;
@@ -932,7 +942,7 @@ export function createChartEditor(containerEl, options = {}) {
     recomputeDerivedState();
     syncMetaInputs();
     syncNoteInspector();
-    setDirty(true);
+    setDirty(state.currentRevision !== state.savedRevision);
     updateHistoryButtons();
     state.needsRedraw = true;
   }
@@ -943,6 +953,7 @@ export function createChartEditor(containerEl, options = {}) {
       state.undoStack.shift();
     }
     state.redoStack.length = 0;
+    state.currentRevision = state.nextRevisionId++;
     updateHistoryButtons();
   }
 
@@ -955,7 +966,12 @@ export function createChartEditor(containerEl, options = {}) {
     pushUndoSnapshot(before);
     recomputeDerivedState();
     syncNoteInspector();
-    if (markDirty) setDirty(true);
+    if (markDirty) {
+      setDirty(state.currentRevision !== state.savedRevision);
+    } else {
+      state.savedRevision = state.currentRevision;
+      setDirty(false);
+    }
     state.needsRedraw = true;
     return true;
   }
@@ -1064,7 +1080,7 @@ export function createChartEditor(containerEl, options = {}) {
       if (note) {
         const laneLabel = note.lane === "upper" ? "上轨" : "下轨";
         const typeLabel = note.type === "hold" ? `长按 ${note.durationMs}ms` : "单点";
-        els.selectionBadge.textContent = `已选：${laneLabel} · ${typeLabel} @ ${note.timeMs}ms`;
+        els.selectionBadge.textContent = `已选：${laneLabel} · ${typeLabel} · ${formatTimeMs(note.timeMs)}（${note.timeMs}ms）`;
       }
     } else {
       els.selectionBadge.textContent = `已选中 ${count} 个音符`;
@@ -1232,14 +1248,47 @@ export function createChartEditor(containerEl, options = {}) {
 
   function seekTo(timeMs, { centerView = false } = {}) {
     const clamped = clampNumber(timeMs, 0, state.totalDurationMs, 0);
+
+    // 若实时录谱中有按住的音符且向回跳转，先结算再跳转，避免污染起点与时长
+    if (
+      (state.liveHoldMap.upper && clamped < state.liveHoldMap.upper.startMs) ||
+      (state.liveHoldMap.lower && clamped < state.liveHoldMap.lower.startMs)
+    ) {
+      finalizeActiveLiveNotes();
+    }
+
     state.currentTimeMs = clamped;
-    state.prevTickTimeMs = clamped;
+    state.prevTickTimeMs = state.isPlaying ? clamped - 0.001 : clamped;
     if (audioEl.src && !state.audioError) {
-      try {
-        const maxAudioSec = Number.isFinite(audioEl.duration) ? audioEl.duration : clamped / 1000;
-        audioEl.currentTime = Math.min(maxAudioSec, clamped / 1000);
-      } catch {
-        // 音频元数据未就绪时忽略
+      const audioDurMs = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration * 1000 : null;
+      if (audioDurMs !== null && clamped >= audioDurMs - 15) {
+        if (!audioEl.paused) {
+          try {
+            audioEl.pause();
+          } catch {
+            // 忽略暂停异常
+          }
+        }
+      } else {
+        try {
+          if (audioEl.readyState >= 1) {
+            audioEl.currentTime = clamped / 1000;
+          }
+        } catch {
+          // 音频元数据未就绪时交由 loadedmetadata 回调同步
+        }
+        if (state.isPlaying && audioEl.paused) {
+          const myToken = audioLoadToken;
+          audioEl.playbackRate = state.playbackRate;
+          const p = audioEl.play();
+          if (p && typeof p.catch === "function") {
+            p.catch((err) => {
+              if (state.destroyed || myToken !== audioLoadToken) return;
+              if (err?.name === "AbortError") return;
+              state.audioError = true;
+            });
+          }
+        }
       }
     }
     state.lastFramePerfMs = performance.now();
@@ -1265,21 +1314,31 @@ export function createChartEditor(containerEl, options = {}) {
     state.isPlaying = true;
     state.autoFollow = true;
     state.lastFramePerfMs = performance.now();
-    state.prevTickTimeMs = state.currentTimeMs;
+    // 首帧使用闭区间起点，确保恰好处于起播点（含 0ms）的节拍器与音符不会漏响
+    state.prevTickTimeMs = state.currentTimeMs - 0.001;
 
     if (audioEl.src && !state.audioError) {
-      audioEl.playbackRate = state.playbackRate;
-      try {
-        audioEl.currentTime = state.currentTimeMs / 1000;
-      } catch {
-        // 忽略尚未加载完成的异常
-      }
-      const playPromise = audioEl.play();
-      if (playPromise && typeof playPromise.catch === "function") {
-        playPromise.catch(() => {
-          // 降级为无声时钟播放，仍可使用节拍器与打击音预览
-          state.audioError = true;
-        });
+      const audioDurMs = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration * 1000 : null;
+      const withinAudio = audioDurMs === null || state.currentTimeMs < audioDurMs - 15;
+      if (withinAudio) {
+        const myToken = audioLoadToken;
+        audioEl.playbackRate = state.playbackRate;
+        try {
+          if (audioEl.readyState >= 1) {
+            audioEl.currentTime = state.currentTimeMs / 1000;
+          }
+        } catch {
+          // 忽略尚未加载完成的异常
+        }
+        const playPromise = audioEl.play();
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch((err) => {
+            if (state.destroyed || myToken !== audioLoadToken) return;
+            if (err?.name === "AbortError") return;
+            // 降级为无声时钟播放，仍可使用节拍器与打击音预览
+            state.audioError = true;
+          });
+        }
       }
     }
 
@@ -1323,7 +1382,7 @@ export function createChartEditor(containerEl, options = {}) {
       pushUndoSnapshot(preSnap);
       recomputeDerivedState();
       syncNoteInspector();
-      setDirty(true);
+      setDirty(state.currentRevision !== state.savedRevision);
       state.needsRedraw = true;
     }
   }
@@ -1396,10 +1455,21 @@ export function createChartEditor(containerEl, options = {}) {
     const dtMs = Math.min(80, Math.max(0, nowPerfMs - state.lastFramePerfMs));
     state.lastFramePerfMs = nowPerfMs;
 
+    const cueFromMs = state.prevTickTimeMs;
     const prevMs = state.currentTimeMs;
     let nextMs = prevMs + dtMs * state.playbackRate;
 
-    if (audioEl.src && !state.audioError && !audioEl.paused) {
+    const audioDurMs = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration * 1000 : null;
+    const withinAudio = audioDurMs === null || nextMs < audioDurMs - 15;
+
+    if (
+      audioEl.src &&
+      !state.audioError &&
+      !audioEl.paused &&
+      !audioEl.seeking &&
+      audioEl.readyState >= 2 &&
+      withinAudio
+    ) {
       const audioMs = audioEl.currentTime * 1000;
       if (Math.abs(audioMs - nextMs) > 36) {
         nextMs = audioMs;
@@ -1411,14 +1481,16 @@ export function createChartEditor(containerEl, options = {}) {
 
     if (nextMs >= state.totalDurationMs) {
       state.currentTimeMs = state.totalDurationMs;
-      triggerAudioCues(prevMs, state.totalDurationMs);
+      state.prevTickTimeMs = state.totalDurationMs;
+      triggerAudioCues(cueFromMs, state.totalDurationMs);
       updateTimeReadout();
       pause();
       return;
     }
 
     state.currentTimeMs = nextMs;
-    triggerAudioCues(prevMs, nextMs);
+    state.prevTickTimeMs = nextMs;
+    triggerAudioCues(cueFromMs, nextMs);
 
     // 自动滚动跟随播放头
     if (state.autoFollow) {
@@ -1550,9 +1622,10 @@ export function createChartEditor(containerEl, options = {}) {
     commitMutation(() => {
       for (const n of state.chart.notes) {
         if (!state.selectedIds.has(n.id)) continue;
+        const origEnd = n.timeMs + n.durationMs;
         n.timeMs = snapTimeMs(n.timeMs, true);
         if (n.type === "hold") {
-          const snappedEnd = snapTimeMs(n.timeMs + n.durationMs, true);
+          const snappedEnd = snapTimeMs(origEnd, true);
           n.durationMs = Math.max(MIN_HOLD_DURATION_MS, snappedEnd - n.timeMs);
         }
       }
@@ -1685,6 +1758,7 @@ export function createChartEditor(containerEl, options = {}) {
     }
 
     if (!callbacks.onSaveChart) {
+      state.savedRevision = state.currentRevision;
       setDirty(false);
       showToast("谱面已保存", "success");
       return true;
@@ -1701,6 +1775,7 @@ export function createChartEditor(containerEl, options = {}) {
         if (savedChart.id) state.chart.id = savedChart.id;
         if (savedChart.updatedAt) state.chart.updatedAt = savedChart.updatedAt;
       }
+      state.savedRevision = state.currentRevision;
       setDirty(false);
       showToast("谱面已保存", "success");
       return true;
@@ -1741,7 +1816,11 @@ export function createChartEditor(containerEl, options = {}) {
         const res = await callbacks.onImportChart(file);
         const imported = res?.chart || (res && Array.isArray(res.notes) ? res : null);
         if (imported) {
-          applyImportedChartData(imported);
+          const isPersistedNewChart = Boolean(imported.id);
+          applyImportedChartData(imported, {
+            syncId: isPersistedNewChart,
+            markDirty: !isPersistedNewChart
+          });
           showToast("谱面导入成功", "success");
         }
       } catch (err) {
@@ -1761,16 +1840,25 @@ export function createChartEditor(containerEl, options = {}) {
       if (!check.valid) {
         throw new Error(check.errors[0] || "谱面音符校验未通过");
       }
-      applyImportedChartData(rawChart);
+      applyImportedChartData(rawChart, { syncId: false, markDirty: true });
       showToast(`已导入谱面（共 ${check.notes.length} 个音符）`, "success");
     } catch (err) {
       showToast(err?.message || "无法读取谱面文件，请确认文件完整有效", "error");
     }
   }
 
-  function applyImportedChartData(rawChart) {
+  function applyImportedChartData(rawChart, { syncId = false, markDirty = true } = {}) {
     const check = validateNotes(rawChart.notes || []);
-    commitMutation(() => {
+    if (syncId && rawChart.id) {
+      state.chart.id = rawChart.id;
+      if (rawChart.songId) state.chart.songId = rawChart.songId;
+      if (rawChart.createdAt) state.chart.createdAt = rawChart.createdAt;
+      if (rawChart.updatedAt) state.chart.updatedAt = rawChart.updatedAt;
+      state.undoStack.length = 0;
+      state.redoStack.length = 0;
+      state.currentRevision = state.nextRevisionId++;
+      state.savedRevision = state.currentRevision;
+
       if (rawChart.name) state.chart.name = sanitizeText(rawChart.name, 80, state.chart.name);
       if (VALID_DIFFICULTIES.includes(rawChart.difficulty)) state.chart.difficulty = rawChart.difficulty;
       if (rawChart.level !== undefined) state.chart.level = Math.round(clampNumber(rawChart.level, 1, 15, state.chart.level));
@@ -1780,8 +1868,30 @@ export function createChartEditor(containerEl, options = {}) {
       if (Number.isFinite(Number(rawChart.noteSpeed))) state.chart.noteSpeed = Number(clampNumber(rawChart.noteSpeed, 0.5, 2.5, 1.0).toFixed(2));
       state.chart.notes = deepCloneNotes(check.notes);
       state.selectedIds.clear();
-      return true;
-    });
+      recomputeDerivedState();
+      syncMetaInputs();
+      syncNoteInspector();
+      setDirty(false);
+      updateHistoryButtons();
+      state.needsRedraw = true;
+      return;
+    }
+
+    commitMutation(
+      () => {
+        if (rawChart.name) state.chart.name = sanitizeText(rawChart.name, 80, state.chart.name);
+        if (VALID_DIFFICULTIES.includes(rawChart.difficulty)) state.chart.difficulty = rawChart.difficulty;
+        if (rawChart.level !== undefined) state.chart.level = Math.round(clampNumber(rawChart.level, 1, 15, state.chart.level));
+        if (rawChart.author) state.chart.author = sanitizeText(rawChart.author, 60, state.chart.author);
+        if (Number.isFinite(Number(rawChart.bpm))) state.chart.bpm = clampNumber(rawChart.bpm, 30, 320, state.chart.bpm);
+        if (Number.isFinite(Number(rawChart.offsetMs))) state.chart.offsetMs = Math.round(clampNumber(rawChart.offsetMs, -10000, 10000, 0));
+        if (Number.isFinite(Number(rawChart.noteSpeed))) state.chart.noteSpeed = Number(clampNumber(rawChart.noteSpeed, 0.5, 2.5, 1.0).toFixed(2));
+        state.chart.notes = deepCloneNotes(check.notes);
+        state.selectedIds.clear();
+        return true;
+      },
+      { markDirty }
+    );
     syncMetaInputs();
   }
 
@@ -1807,17 +1917,29 @@ export function createChartEditor(containerEl, options = {}) {
   // ---------------------------------------------------------------------------
   // 主 Canvas 与总览 Canvas 高 DPI 渲染
   // ---------------------------------------------------------------------------
+  function getTargetDpr() {
+    return Math.min(2, window.devicePixelRatio || 1);
+  }
+
   function syncCanvasSize() {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = getTargetDpr();
+    state.canvasDpr = dpr;
 
     const stageRect = els.canvasStage.getBoundingClientRect();
     const mw = Math.max(320, Math.floor(stageRect.width));
     const mh = Math.max(220, Math.floor(stageRect.height));
-    if (mw !== state.mainWidth || mh !== state.mainHeight || els.mainCanvas.width !== Math.floor(mw * dpr)) {
+    const targetMainW = Math.max(1, Math.round(mw * dpr));
+    const targetMainH = Math.max(1, Math.round(mh * dpr));
+    if (
+      mw !== state.mainWidth ||
+      mh !== state.mainHeight ||
+      els.mainCanvas.width !== targetMainW ||
+      els.mainCanvas.height !== targetMainH
+    ) {
       state.mainWidth = mw;
       state.mainHeight = mh;
-      els.mainCanvas.width = Math.floor(mw * dpr);
-      els.mainCanvas.height = Math.floor(mh * dpr);
+      els.mainCanvas.width = targetMainW;
+      els.mainCanvas.height = targetMainH;
       els.mainCanvas.style.width = `${mw}px`;
       els.mainCanvas.style.height = `${mh}px`;
     }
@@ -1825,11 +1947,18 @@ export function createChartEditor(containerEl, options = {}) {
     const ovRect = els.overviewWrap.getBoundingClientRect();
     const ow = Math.max(320, Math.floor(ovRect.width));
     const oh = Math.max(44, Math.floor(ovRect.height));
-    if (ow !== state.overviewWidth || oh !== state.overviewHeight || els.overviewCanvas.width !== Math.floor(ow * dpr)) {
+    const targetOvW = Math.max(1, Math.round(ow * dpr));
+    const targetOvH = Math.max(1, Math.round(oh * dpr));
+    if (
+      ow !== state.overviewWidth ||
+      oh !== state.overviewHeight ||
+      els.overviewCanvas.width !== targetOvW ||
+      els.overviewCanvas.height !== targetOvH
+    ) {
       state.overviewWidth = ow;
       state.overviewHeight = oh;
-      els.overviewCanvas.width = Math.floor(ow * dpr);
-      els.overviewCanvas.height = Math.floor(oh * dpr);
+      els.overviewCanvas.width = targetOvW;
+      els.overviewCanvas.height = targetOvH;
       els.overviewCanvas.style.width = `${ow}px`;
       els.overviewCanvas.style.height = `${oh}px`;
     }
@@ -2228,15 +2357,25 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function renderMainCanvas() {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = getTargetDpr();
+    if (dpr !== state.canvasDpr) {
+      syncCanvasSize();
+    }
     const ctx = els.mainCanvas.getContext("2d");
     if (!ctx) return;
 
-    ctx.save();
-    ctx.scale(dpr, dpr);
-
     const w = state.mainWidth;
     const h = state.mainHeight;
+    ctx.save();
+    ctx.setTransform(
+      els.mainCanvas.width / Math.max(1, w),
+      0,
+      0,
+      els.mainCanvas.height / Math.max(1, h),
+      0,
+      0
+    );
+
     const g = getLaneGeometry();
     const visibleStartMs = state.viewStartMs;
     const visibleEndMs = state.viewStartMs + getVisibleDurationMs();
@@ -2460,15 +2599,25 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function renderOverviewCanvas() {
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const dpr = getTargetDpr();
+    if (dpr !== state.canvasDpr) {
+      syncCanvasSize();
+    }
     const ctx = els.overviewCanvas.getContext("2d");
     if (!ctx) return;
 
-    ctx.save();
-    ctx.scale(dpr, dpr);
-
     const w = state.overviewWidth;
     const h = state.overviewHeight;
+    ctx.save();
+    ctx.setTransform(
+      els.overviewCanvas.width / Math.max(1, w),
+      0,
+      0,
+      els.overviewCanvas.height / Math.max(1, h),
+      0,
+      0
+    );
+
     const dur = Math.max(1, state.totalDurationMs);
 
     // 底色
@@ -2544,6 +2693,9 @@ export function createChartEditor(containerEl, options = {}) {
 
   function animationLoop(nowPerfMs) {
     if (state.destroyed) return;
+    if (getTargetDpr() !== state.canvasDpr) {
+      syncCanvasSize();
+    }
     tickPlayback(nowPerfMs);
     if (state.needsRedraw) {
       renderMainCanvas();
@@ -2650,9 +2802,14 @@ export function createChartEditor(containerEl, options = {}) {
       syncNoteInspector();
 
       const origins = new Map();
+      let minOrigTime = Infinity;
+      let maxOrigTime = -Infinity;
       for (const n of state.chart.notes) {
         if (state.selectedIds.has(n.id)) {
-          origins.set(n.id, { timeMs: n.timeMs, lane: n.lane });
+          origins.set(n.id, { timeMs: n.timeMs, lane: n.lane, durationMs: n.type === "hold" ? n.durationMs : 0 });
+          if (n.timeMs < minOrigTime) minOrigTime = n.timeMs;
+          const endTime = n.type === "hold" ? n.timeMs + n.durationMs : n.timeMs;
+          if (endTime > maxOrigTime) maxOrigTime = endTime;
         }
       }
       state.interaction = {
@@ -2665,6 +2822,8 @@ export function createChartEditor(containerEl, options = {}) {
         startY: pt.y,
         startRawTimeMs: rawTimeMs,
         origins,
+        minOrigTime,
+        maxOrigTime,
         preSnapshot: captureSnapshot(),
         moved: false
       };
@@ -2781,14 +2940,18 @@ export function createChartEditor(containerEl, options = {}) {
 
       const rawDeltaMs = rawTime - inter.startRawTimeMs;
       const targetAnchorMs = snapTimeMs(inter.anchorOrigTimeMs + rawDeltaMs);
-      const appliedDeltaMs = targetAnchorMs - inter.anchorOrigTimeMs;
+      const minDeltaMs = -inter.minOrigTime;
+      const maxDeltaMs = Math.max(minDeltaMs, state.totalDurationMs - inter.maxOrigTime);
+      const appliedDeltaMs = Math.round(
+        clampNumber(targetAnchorMs - inter.anchorOrigTimeMs, minDeltaMs, maxDeltaMs, 0)
+      );
       const targetLane = yToLane(pt.y);
       const flipLane = Boolean(targetLane && targetLane !== inter.anchorOrigLane);
 
       for (const n of state.chart.notes) {
         const orig = inter.origins.get(n.id);
         if (!orig) continue;
-        n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDeltaMs, 0, state.totalDurationMs, 0));
+        n.timeMs = Math.round(orig.timeMs + appliedDeltaMs);
         if (inter.origins.size === 1 && targetLane) {
           n.lane = targetLane;
         } else if (flipLane) {
@@ -2848,13 +3011,13 @@ export function createChartEditor(containerEl, options = {}) {
 
     if (inter.type === "resize-tail" && inter.changed) {
       pushUndoSnapshot(inter.preSnapshot);
-      setDirty(true);
+      setDirty(state.currentRevision !== state.savedRevision);
     } else if (inter.type === "move-notes" && inter.moved) {
       sortNotesInPlace(state.chart.notes);
       pushUndoSnapshot(inter.preSnapshot);
       recomputeDerivedState();
       syncNoteInspector();
-      setDirty(true);
+      setDirty(state.currentRevision !== state.savedRevision);
     } else if (inter.type === "create-hold") {
       const durationMs = Math.max(MIN_HOLD_DURATION_MS, Math.round(inter.endMs - inter.startMs));
       const id = uid("h");
@@ -2904,7 +3067,7 @@ export function createChartEditor(containerEl, options = {}) {
       if (nextPx !== state.pxPerSec) {
         state.pxPerSec = nextPx;
         els.zoomSlider.value = String(nextPx);
-        els.zoomReadout.textContent = `${nextPx} px/s`;
+        els.zoomReadout.textContent = formatZoomPercent(nextPx);
         const offsetPx = Math.max(0, pt.x - LANE_GUTTER_WIDTH);
         state.viewStartMs = clampViewStart(anchorTimeMs - (offsetPx / nextPx) * 1000);
         state.needsRedraw = true;
@@ -3124,7 +3287,8 @@ export function createChartEditor(containerEl, options = {}) {
     for (const lane of ["upper", "lower"]) {
       const rec = state.liveHoldMap[lane];
       if (!rec) continue;
-      if (rec.code === event.code || keyEventMatchesList(event, state.keyBindings[lane])) {
+      const matchesRelease = rec.code ? rec.code === event.code : keyEventMatchesList(event, state.keyBindings[lane]);
+      if (matchesRelease) {
         state.liveHoldMap[lane] = null;
         const rawEnd = Math.max(rec.startMs, state.currentTimeMs);
         const rawDur = rawEnd - rec.startMs;
@@ -3143,6 +3307,47 @@ export function createChartEditor(containerEl, options = {}) {
         });
       }
     }
+  }
+
+  function handleWindowBlur() {
+    if (state.destroyed) return;
+    if (state.liveHoldMap.upper || state.liveHoldMap.lower) {
+      finalizeActiveLiveNotes();
+    }
+  }
+
+  function handleAudioLoadedMetadata() {
+    if (state.destroyed) return;
+    state.audioReady = true;
+    state.audioError = false;
+    state.totalDurationMs = computeTotalDurationMs();
+
+    // 同步挂起的播放头位置至刚加载完成的音频元素
+    const audioDurMs = Number.isFinite(audioEl.duration) && audioEl.duration > 0 ? audioEl.duration * 1000 : null;
+    if (state.currentTimeMs > 0 && (audioDurMs === null || state.currentTimeMs < audioDurMs - 15)) {
+      try {
+        audioEl.currentTime = state.currentTimeMs / 1000;
+      } catch {
+        // 忽略同步异常
+      }
+    }
+
+    updateTimeReadout();
+    state.needsRedraw = true;
+  }
+
+  function handleAudioEnded() {
+    if (state.destroyed) return;
+    // 若谱面总时长超出音频本身，保持时钟继续前进到 totalDurationMs；否则正常停止
+    if (state.isPlaying && state.currentTimeMs < state.totalDurationMs - 80) {
+      return;
+    }
+    pause();
+  }
+
+  function handleAudioError() {
+    if (state.destroyed || !audioEl.getAttribute("src")) return;
+    state.audioError = true;
   }
 
   // ---------------------------------------------------------------------------
@@ -3331,7 +3536,7 @@ export function createChartEditor(containerEl, options = {}) {
       const centerMs = state.viewStartMs + getVisibleDurationMs() * 0.5;
       const nextPx = clampNumber(els.zoomSlider.value, MIN_PX_PER_SEC, MAX_PX_PER_SEC, DEFAULT_PX_PER_SEC);
       state.pxPerSec = nextPx;
-      els.zoomReadout.textContent = `${nextPx} px/s`;
+      els.zoomReadout.textContent = formatZoomPercent(nextPx);
       state.viewStartMs = clampViewStart(centerMs - getVisibleDurationMs() * 0.5);
       state.needsRedraw = true;
     });
@@ -3465,23 +3670,14 @@ export function createChartEditor(containerEl, options = {}) {
     els.overviewCanvas.addEventListener("pointerup", handleOverviewPointerUp);
     els.overviewCanvas.addEventListener("pointercancel", handleOverviewPointerUp);
 
-    // 音频元数据与结束事件
-    audioEl.addEventListener("loadedmetadata", () => {
-      state.audioReady = true;
-      state.audioError = false;
-      state.totalDurationMs = computeTotalDurationMs();
-      updateTimeReadout();
-      state.needsRedraw = true;
-    });
-    audioEl.addEventListener("ended", () => {
-      pause();
-    });
-    audioEl.addEventListener("error", () => {
-      state.audioError = true;
-    });
+    // 音频元数据与结束事件（命名监听以便 destroy 完整卸载）
+    audioEl.addEventListener("loadedmetadata", handleAudioLoadedMetadata);
+    audioEl.addEventListener("ended", handleAudioEnded);
+    audioEl.addEventListener("error", handleAudioError);
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleWindowBlur);
   }
 
   // ---------------------------------------------------------------------------
@@ -3512,7 +3708,11 @@ export function createChartEditor(containerEl, options = {}) {
     state.selectedIds.clear();
     state.undoStack.length = 0;
     state.redoStack.length = 0;
+    state.currentRevision = 0;
+    state.savedRevision = 0;
+    state.nextRevisionId = 1;
     state.currentTimeMs = 0;
+    state.prevTickTimeMs = 0;
     state.viewStartMs = 0;
     resetTapTempo();
     setRecordMode(false);
@@ -3540,6 +3740,10 @@ export function createChartEditor(containerEl, options = {}) {
     cancelAnimationFrame(rafId);
     window.removeEventListener("keydown", handleKeyDown);
     window.removeEventListener("keyup", handleKeyUp);
+    window.removeEventListener("blur", handleWindowBlur);
+    audioEl.removeEventListener("loadedmetadata", handleAudioLoadedMetadata);
+    audioEl.removeEventListener("ended", handleAudioEnded);
+    audioEl.removeEventListener("error", handleAudioError);
     if (resizeObserver) {
       resizeObserver.disconnect();
       resizeObserver = null;
