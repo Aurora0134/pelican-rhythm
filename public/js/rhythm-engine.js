@@ -6,7 +6,7 @@
 
 import {
   JUDGEMENT_WINDOWS_MS,
-  DUAL_SYNC_WINDOW_MS,
+  computeDualPairs,
   computeAccuracy,
   computeGrade,
   computeBadge,
@@ -169,6 +169,8 @@ export function createRhythmEngine({
       }))
       .sort((a, b) => a.timeMs - b.timeMs);
 
+    const { dualIds } = computeDualPairs(sourceNotes);
+
     tapCount = 0;
     holdCount = 0;
     expectedTotalJudgements = 0;
@@ -190,94 +192,23 @@ export function createRhythmEngine({
         }
       }
 
-      const runtimeNote = {
+      list.push({
         id: n.id,
         lane: n.lane,
         type: n.type,
         timeMs,
         durationMs: duration,
         endTimeMs: timeMs + duration,
-        isDual: false,
-        dualPair: null,
+        isDual: dualIds.has(n.id),
         state: skipped ? "skipped" : "pending", // "skipped" | "pending" | "holding" | "hit" | "missed"
         headJudged: skipped,
         tailJudged: skipped || n.type !== "hold",
         holdInputId: null,
         nextHoldTickMs: timeMs + HOLD_TICK_INTERVAL_MS
-      };
-      list.push(runtimeNote);
-    }
-
-    // Bind strict 1-to-1 maximum-cardinality dual pairs on sorted active notes
-    // (For interval bipartite graphs with |u - l| <= DUAL_SYNC_WINDOW_MS, sorted two-pointer matching is exact.)
-    const activeUppers = [];
-    const activeLowers = [];
-    for (let i = 0; i < list.length; i++) {
-      const n = list[i];
-      if (n.state === "skipped") continue;
-      if (n.lane === "upper") activeUppers.push(n);
-      else activeLowers.push(n);
-    }
-    let uIdx = 0;
-    let lIdx = 0;
-    while (uIdx < activeUppers.length && lIdx < activeLowers.length) {
-      const up = activeUppers[uIdx];
-      const lo = activeLowers[lIdx];
-      const diff = up.timeMs - lo.timeMs;
-      if (Math.abs(diff) <= DUAL_SYNC_WINDOW_MS) {
-        const tracker = {
-          upperHit: false,
-          lowerHit: false,
-          upperJudgement: null,
-          lowerJudgement: null,
-          resonanceFired: false
-        };
-        up.isDual = true;
-        lo.isDual = true;
-        up.dualPair = tracker;
-        lo.dualPair = tracker;
-        uIdx += 1;
-        lIdx += 1;
-      } else if (diff < 0) {
-        uIdx += 1;
-      } else {
-        lIdx += 1;
-      }
+      });
     }
 
     return list;
-  }
-
-  function worstHitJudgement(a, b) {
-    const rank = { perfect: 3, great: 2, good: 1, miss: 0 };
-    const ra = rank[a] ?? 0;
-    const rb = rank[b] ?? 0;
-    return ra <= rb ? a : b;
-  }
-
-  function maybeFireDualResonance(note, judgement) {
-    const pair = note?.dualPair;
-    if (!pair || pair.resonanceFired) return;
-    if (judgement === "miss") return;
-
-    if (note.lane === "upper") {
-      pair.upperHit = true;
-      pair.upperJudgement = judgement;
-    } else {
-      pair.lowerHit = true;
-      pair.lowerJudgement = judgement;
-    }
-
-    if (pair.upperHit && pair.lowerHit) {
-      pair.resonanceFired = true;
-      const combined = worstHitJudgement(pair.upperJudgement, pair.lowerJudgement);
-      if (stage && typeof stage.triggerDualResonance === "function") {
-        stage.triggerDualResonance(combined);
-      }
-      if (soundFx && typeof soundFx.playDualResonance === "function") {
-        soundFx.playDualResonance(combined);
-      }
-    }
   }
 
   function recomputeDerivedStats() {
@@ -293,10 +224,7 @@ export function createRhythmEngine({
       offsetCount > 0 ? Number((offsetSumMs / offsetCount).toFixed(1)) : 0;
   }
 
-  function recordJudgement(
-    judgement,
-    { lane, deltaMs = null, isDual = false, isHoldTail = false, silent = false, deferDualResonance = false } = {}
-  ) {
+  function recordJudgement(judgement, { lane, deltaMs = null, isDual = false, isHoldTail = false, silent = false } = {}) {
     if (judgement === "perfect") {
       stats.perfect += 1;
       stats.combo += 1;
@@ -330,12 +258,11 @@ export function createRhythmEngine({
           isDual,
           combo: stats.combo,
           deltaMs: Number.isFinite(deltaMs) ? deltaMs : 0,
-          isHoldTail,
-          deferDualResonance
+          isHoldTail
         });
       }
       if (soundFx && typeof soundFx.playHit === "function") {
-        soundFx.playHit(lane, judgement, isDual && !deferDualResonance);
+        soundFx.playHit(lane, judgement, isDual);
       }
     }
   }
@@ -525,20 +452,14 @@ export function createRhythmEngine({
     const absDelta = Math.abs(candidateDelta);
     const judgement = classifyTapDelta(absDelta);
 
-    const hasPairedDual = Boolean(candidate.dualPair);
-
     if (candidate.type === "tap") {
       candidate.headJudged = true;
       candidate.state = judgement === "miss" ? "missed" : "hit";
       recordJudgement(judgement, {
         lane,
         deltaMs: candidateDelta,
-        isDual: candidate.isDual,
-        deferDualResonance: hasPairedDual
+        isDual: candidate.isDual
       });
-      if (hasPairedDual && judgement !== "miss") {
-        maybeFireDualResonance(candidate, judgement);
-      }
     } else {
       // Hold note head hit
       candidate.headJudged = true;
@@ -546,12 +467,7 @@ export function createRhythmEngine({
         // Head miss also forfeits the hold tail -> 2 misses total (matches backend contract)
         candidate.tailJudged = true;
         candidate.state = "missed";
-        recordJudgement("miss", {
-          lane,
-          deltaMs: candidateDelta,
-          isDual: candidate.isDual,
-          deferDualResonance: hasPairedDual
-        });
+        recordJudgement("miss", { lane, deltaMs: candidateDelta, isDual: candidate.isDual });
         recordJudgement("miss", { lane, isDual: false, isHoldTail: true, silent: true });
       } else {
         candidate.state = "holding";
@@ -560,12 +476,8 @@ export function createRhythmEngine({
         recordJudgement(judgement, {
           lane,
           deltaMs: candidateDelta,
-          isDual: candidate.isDual,
-          deferDualResonance: hasPairedDual
+          isDual: candidate.isDual
         });
-        if (hasPairedDual) {
-          maybeFireDualResonance(candidate, judgement);
-        }
       }
     }
 

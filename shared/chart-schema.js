@@ -5,6 +5,7 @@ export const MAX_BPM_CHANGES = 256;
 export const MIN_BPM = 30;
 export const MAX_BPM = 320;
 export const VALID_LANES = Object.freeze(["upper", "lower"]);
+export const VALID_SLOTS = Object.freeze([0, 1]);
 export const VALID_NOTE_TYPES = Object.freeze(["tap", "hold"]);
 export const VALID_DIFFICULTIES = Object.freeze(["easy", "normal", "hard", "master", "custom"]);
 export const MIN_HOLD_DURATION_MS = 120;
@@ -63,6 +64,15 @@ function parseStrictFiniteNumber(value) {
 
 export function normalizeNote(raw, index = 0) {
   const lane = VALID_LANES.includes(raw?.lane) ? raw.lane : null;
+  const rawSlot = raw?.slot;
+  const slotValue = rawSlot === undefined || rawSlot === null || rawSlot === ""
+    ? 0
+    : typeof rawSlot === "number"
+      ? rawSlot
+      : typeof rawSlot === "string" && ["0", "1"].includes(rawSlot.trim())
+        ? Number(rawSlot.trim())
+        : NaN;
+  const slot = VALID_SLOTS.includes(slotValue) ? slotValue : null;
   const type = VALID_NOTE_TYPES.includes(raw?.type) ? raw.type : null;
   const rawTime = parseStrictFiniteNumber(raw?.timeMs);
   const rawDuration =
@@ -77,6 +87,7 @@ export function normalizeNote(raw, index = 0) {
   return {
     id,
     lane,
+    slot,
     type,
     timeMs: Number.isFinite(rawTime) ? (rawTime < 0 ? rawTime : Math.round(rawTime)) : NaN,
     durationMs: Number.isFinite(durationMs)
@@ -144,12 +155,20 @@ export function validateNotes(rawNotes) {
       errors.push(`第 ${i + 1} 个音符轨道无效（仅支持 upper 或 lower）`);
       continue;
     }
+    if (!VALID_SLOTS.includes(note.slot)) {
+      errors.push(`第 ${i + 1} 个音符子轨无效（仅支持 0 主轨或 1 翼轨）`);
+      continue;
+    }
     if (!note.type) {
       errors.push(`第 ${i + 1} 个音符类型无效（仅支持 tap 或 hold）`);
       continue;
     }
     if (!Number.isFinite(note.timeMs) || note.timeMs < 0 || note.timeMs > 3600000) {
       errors.push(`第 ${i + 1} 个音符时间无效（需在 0 至 3600000 毫秒之间）`);
+      continue;
+    }
+    if (note.slot === 1 && note.type === "hold") {
+      errors.push(`第 ${i + 1} 个音符位于翼轨，翼轨仅支持单点音符，不支持长按`);
       continue;
     }
     if (note.type === "tap") {
@@ -176,21 +195,27 @@ export function validateNotes(rawNotes) {
   normalized.sort((a, b) => {
     if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
     if (a.lane !== b.lane) return a.lane === "upper" ? -1 : 1;
+    if (a.slot !== b.slot) return a.slot - b.slot;
     return a.id.localeCompare(b.id);
   });
 
-  // 同轨重叠与最小间距校验
-  const lastEndByLane = { upper: -Infinity, lower: -Infinity };
+  // 同一 (lane, slot) 通道内校验重叠与最小间距
+  const lastEndByChannel = {
+    "upper:0": -Infinity, "upper:1": -Infinity,
+    "lower:0": -Infinity, "lower:1": -Infinity
+  };
   for (const note of normalized) {
-    const prevEnd = lastEndByLane[note.lane];
+    const channel = `${note.lane}:${note.slot}`;
+    const prevEnd = lastEndByChannel[channel];
     if (note.timeMs < prevEnd + MIN_SAME_LANE_GAP_MS) {
+      const slotLabel = note.slot === 1 ? (note.lane === "upper" ? "上翼" : "下翼") : "主轨";
       errors.push(
-        `轨道 ${note.lane} 在 ${note.timeMs}ms 处存在重叠或间隔过近的音符（最小间隔 ${MIN_SAME_LANE_GAP_MS}ms）`
+        `轨道 ${note.lane}（${slotLabel}）在 ${note.timeMs}ms 处存在重叠或间隔过近的音符（最小间隔 ${MIN_SAME_LANE_GAP_MS}ms）`
       );
       if (errors.length >= 20) break;
     }
     const endTime = note.type === "hold" ? note.timeMs + note.durationMs : note.timeMs;
-    lastEndByLane[note.lane] = Math.max(prevEnd, endTime);
+    lastEndByChannel[channel] = Math.max(prevEnd, endTime);
   }
 
   return {

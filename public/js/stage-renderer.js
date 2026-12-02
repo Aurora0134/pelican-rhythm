@@ -274,12 +274,12 @@ export function createPelicanStage(svgEl) {
     const dualHalo = createSvgEl("circle", {
       cx: 0,
       cy: 0,
-      r: 37,
+      r: 34,
       fill: "none",
-      stroke: "#ffe68c",
-      "stroke-width": 2.4,
-      "stroke-dasharray": "9 5",
-      opacity: 0.94,
+      stroke: "#ffe484",
+      "stroke-width": 2.6,
+      "stroke-dasharray": "7 5",
+      opacity: 0.92,
       display: "none"
     });
     const use = createSvgEl("use", { href: "#upperPrismGlyph" });
@@ -338,57 +338,29 @@ export function createPelicanStage(svgEl) {
   function acquireDualNode(index) {
     if (index < dualPool.length) return dualPool[index];
     const g = createSvgEl("g", { display: "none" });
-    const darkBacking = createSvgEl("line", {
-      stroke: "#180f28",
-      "stroke-width": 13,
-      "stroke-linecap": "round",
-      opacity: 0.62
-    });
     const glowLine = createSvgEl("line", {
       stroke: "#ffcf66",
-      "stroke-width": 8.5,
+      "stroke-width": 7,
       "stroke-linecap": "round",
-      opacity: 0.42
+      opacity: 0.34
     });
     const coreLine = createSvgEl("line", {
-      stroke: "url(#dualBeamGrad)",
-      "stroke-width": 3.4,
+      stroke: "url(#dualChordGrad)",
+      "stroke-width": 2.6,
       "stroke-linecap": "round",
-      opacity: 0.98
-    });
-    const starGroup = createSvgEl("g");
-    const starBacking = createSvgEl("circle", {
-      cx: 0,
-      cy: 0,
-      r: 13.5,
-      fill: "#1a102b",
-      opacity: 0.72
-    });
-    const starRing = createSvgEl("circle", {
-      cx: 0,
-      cy: 0,
-      r: 10.5,
-      fill: "none",
-      stroke: "#ffe58c",
-      "stroke-width": 1.6,
-      opacity: 0.92
+      opacity: 0.96
     });
     const star = createSvgEl("polygon", {
-      points: "0,-12 2.8,-3.5 8.5,-8.5 3.5,-2.8 12,0 3.5,2.8 8.5,8.5 2.8,3.5 0,12 -2.8,3.5 -8.5,8.5 -3.5,2.8 -12,0 -3.5,-2.8 -8.5,-8.5 -2.8,-3.5",
-      fill: "#fffce0",
+      points: "0,-9 2.6,-2.6 9,0 2.6,2.6 0,9 -2.6,2.6 -9,0 -2.6,-2.6",
+      fill: "#fff9dc",
       stroke: "#ffb84d",
-      "stroke-width": 1.1,
-      "stroke-linejoin": "round"
+      "stroke-width": 1.2
     });
-    starGroup.appendChild(starBacking);
-    starGroup.appendChild(starRing);
-    starGroup.appendChild(star);
-    g.appendChild(darkBacking);
     g.appendChild(glowLine);
     g.appendChild(coreLine);
-    g.appendChild(starGroup);
+    g.appendChild(star);
     dualChordLayer.appendChild(g);
-    const entry = { g, darkBacking, glowLine, coreLine, starGroup, visible: false };
+    const entry = { g, glowLine, coreLine, star, visible: false };
     dualPool.push(entry);
     return entry;
   }
@@ -545,68 +517,13 @@ export function createPelicanStage(svgEl) {
     item.subText.setAttribute("stroke", "#1d1428");
     item.subText.setAttribute("display", subLabel ? "inline" : "none");
 
-    const baseY =
-      lane === "dual"
-        ? (STAGE_LAYOUT.upperY + STAGE_LAYOUT.lowerY) / 2 + 6
-        : lane === "upper"
-          ? STAGE_LAYOUT.upperY - 52
-          : STAGE_LAYOUT.lowerY - 52;
+    const baseY = lane === "upper" ? STAGE_LAYOUT.upperY - 52 : STAGE_LAYOUT.lowerY - 52;
     activeLabels.push({
       item,
       x: STAGE_LAYOUT.judgeX + 4,
       y: baseY,
       age: 0,
-      duration: lane === "dual" ? 0.5 : 0.56
-    });
-  }
-
-  function spawnDualBadge() {
-    let item = labelPool.pop();
-    if (!item) {
-      const g = createSvgEl("g");
-      const mainText = createSvgEl("text", {
-        x: 0,
-        y: 0,
-        "text-anchor": "middle",
-        "font-family": '"Segoe UI", "PingFang SC", system-ui, sans-serif',
-        "font-weight": "900",
-        "font-size": "22",
-        "letter-spacing": "1.6",
-        "paint-order": "stroke",
-        "stroke-width": "5",
-        "stroke-linejoin": "round"
-      });
-      const subText = createSvgEl("text", {
-        x: 0,
-        y: 17,
-        "text-anchor": "middle",
-        "font-family": '"Segoe UI", "PingFang SC", system-ui, sans-serif',
-        "font-weight": "700",
-        "font-size": "11.5",
-        "letter-spacing": "1.4",
-        "paint-order": "stroke",
-        "stroke-width": "3.5",
-        "stroke-linejoin": "round"
-      });
-      g.appendChild(mainText);
-      g.appendChild(subText);
-      judgementLayer.appendChild(g);
-      item = { g, mainText, subText };
-    }
-
-    item.g.setAttribute("display", "inline");
-    item.mainText.textContent = "DUAL";
-    item.mainText.setAttribute("fill", "#fff4b0");
-    item.mainText.setAttribute("stroke", "#2c1138");
-    item.subText.textContent = "";
-    item.subText.setAttribute("display", "none");
-
-    activeLabels.push({
-      item,
-      x: STAGE_LAYOUT.judgeX + 4,
-      y: (STAGE_LAYOUT.upperY + STAGE_LAYOUT.lowerY) / 2 + 4,
-      age: 0,
-      duration: 0.48
+      duration: 0.56
     });
   }
 
@@ -698,12 +615,7 @@ export function createPelicanStage(svgEl) {
   function triggerHit(lane, judgement = "perfect", options = {}) {
     const normalizedOptions =
       typeof options === "boolean" ? { isDual: options } : options || {};
-    const {
-      isDual = false,
-      deltaMs = 0,
-      isHoldTail = false,
-      deferDualResonance = false
-    } = normalizedOptions;
+    const { isDual = false, deltaMs = 0, isHoldTail = false } = normalizedOptions;
 
     const rs = ringState[lane];
     const judgeY = lane === "upper" ? STAGE_LAYOUT.upperY : STAGE_LAYOUT.lowerY;
@@ -744,7 +656,7 @@ export function createPelicanStage(svgEl) {
       });
     }
 
-    if (isDual && !deferDualResonance) {
+    if (isDual) {
       spawnWave({
         x: STAGE_LAYOUT.judgeX,
         y: (STAGE_LAYOUT.upperY + STAGE_LAYOUT.lowerY) / 2,
@@ -781,34 +693,6 @@ export function createPelicanStage(svgEl) {
       fishBoostTimer = Math.max(fishBoostTimer, 0.48);
       heroBoostX = Math.max(heroBoostX, 28);
     }
-  }
-
-  function triggerDualResonance(judgement = "perfect") {
-    const midY = (STAGE_LAYOUT.upperY + STAGE_LAYOUT.lowerY) / 2;
-    spawnWave({
-      x: STAGE_LAYOUT.judgeX,
-      y: midY,
-      kind: "dual",
-      duration: 0.4,
-      stroke: "#ffe896"
-    });
-    spawnWave({
-      x: STAGE_LAYOUT.judgeX,
-      y: midY,
-      kind: "prism",
-      maxRadius: judgement === "perfect" ? 84 : 68,
-      duration: 0.36,
-      stroke: "#fff2a8"
-    });
-    emitBurstParticles(STAGE_LAYOUT.judgeX, midY, "upper", judgement, true);
-    spawnDualBadge();
-    triggerBell();
-
-    // Unified double-wing + ground sprint surge on synchronized dual completion
-    wingSlashTimer = Math.max(wingSlashTimer, 0.4);
-    sprintTimer = Math.max(sprintTimer, 0.46);
-    fishBoostTimer = Math.max(fishBoostTimer, 0.62);
-    heroBoostX = Math.max(heroBoostX, 34);
   }
 
   function setIdlePreview(enabled) {
@@ -900,36 +784,6 @@ export function createPelicanStage(svgEl) {
     const dualCandidatesUpper = [];
     const dualCandidatesLower = [];
 
-    const renderHeadGlyph = ({ drawX, laneY, isUpper, showDual, scale = 1, spinDeg = 0 }) => {
-      const gNode = acquireGlyphNode(glyphIdx++);
-      if (!gNode.visible) {
-        gNode.g.setAttribute("display", "inline");
-        gNode.visible = true;
-      }
-      const targetHref = showDual
-        ? isUpper
-          ? "#upperDualPrismGlyph"
-          : "#lowerDualDiscGlyph"
-        : isUpper
-          ? "#upperPrismGlyph"
-          : "#lowerDiscGlyph";
-      if (gNode.href !== targetHref) {
-        gNode.use.setAttribute("href", targetHref);
-        gNode.href = targetHref;
-      }
-      if (gNode.dualVisible !== showDual) {
-        gNode.dualHalo.setAttribute("display", showDual ? "inline" : "none");
-        gNode.dualVisible = showDual;
-      }
-      const scaleSuffix = scale !== 1 ? ` scale(${scale.toFixed(3)})` : "";
-      gNode.g.setAttribute("transform", `translate(${drawX.toFixed(1)}, ${laneY})${scaleSuffix}`);
-      gNode.use.setAttribute("transform", `rotate(${spinDeg.toFixed(1)})`);
-      if (showDual) {
-        const haloRot = ((animClock * 42 * (isUpper ? 1 : -1)) % 360).toFixed(1);
-        gNode.dualHalo.setAttribute("transform", `rotate(${haloRot})`);
-      }
-    };
-
     for (let i = 0; i < notesRenderState.length; i++) {
       const note = notesRenderState[i];
       if (!note) continue;
@@ -1004,15 +858,29 @@ export function createPelicanStage(svgEl) {
         );
 
         // Render head glyph (locked at judgeX with glowing pulse when holding)
+        const gNode = acquireGlyphNode(glyphIdx++);
+        if (!gNode.visible) {
+          gNode.g.setAttribute("display", "inline");
+          gNode.visible = true;
+        }
+        const targetHref = isUpper ? "#upperPrismGlyph" : "#lowerDiscGlyph";
+        if (gNode.href !== targetHref) {
+          gNode.use.setAttribute("href", targetHref);
+          gNode.href = targetHref;
+        }
         const showDual = Boolean(note.isDual) && !isHolding;
+        if (gNode.dualVisible !== showDual) {
+          gNode.dualHalo.setAttribute("display", showDual ? "inline" : "none");
+          gNode.dualVisible = showDual;
+        }
         const drawX = isHolding ? judgeX : headX;
         const holdScale = isHolding ? 1.08 + Math.sin(animClock * 26) * 0.06 : 1.0;
-        const spinDeg = showDual
-          ? 0
-          : isUpper
-            ? Math.sin(animClock * 4 + i) * 6
-            : (animClock * 48) % 360;
-        renderHeadGlyph({ drawX, laneY, isUpper, showDual, scale: holdScale, spinDeg });
+        const spinDeg = isUpper ? Math.sin(animClock * 4 + i) * 6 : (animClock * 48) % 360;
+        gNode.g.setAttribute(
+          "transform",
+          `translate(${drawX.toFixed(1)}, ${laneY}) scale(${holdScale.toFixed(3)})`
+        );
+        gNode.use.setAttribute("transform", `rotate(${spinDeg.toFixed(1)})`);
 
         if (showDual) {
           if (isUpper) dualCandidatesUpper.push({ x: headX, timeMs: note.timeMs });
@@ -1022,13 +890,27 @@ export function createPelicanStage(svgEl) {
         // Tap note
         if (headX > spawnX + 90 || headX < judgeX - 180) continue;
 
+        const gNode = acquireGlyphNode(glyphIdx++);
+        if (!gNode.visible) {
+          gNode.g.setAttribute("display", "inline");
+          gNode.visible = true;
+        }
+        const targetHref = isUpper ? "#upperPrismGlyph" : "#lowerDiscGlyph";
+        if (gNode.href !== targetHref) {
+          gNode.use.setAttribute("href", targetHref);
+          gNode.href = targetHref;
+        }
         const showDual = Boolean(note.isDual);
-        const spinDeg = showDual
-          ? 0
-          : isUpper
-            ? Math.sin(animClock * 3.5 + note.timeMs * 0.01) * 7
-            : ((animClock * 54 + note.timeMs * 0.05) % 360);
-        renderHeadGlyph({ drawX: headX, laneY, isUpper, showDual, spinDeg });
+        if (gNode.dualVisible !== showDual) {
+          gNode.dualHalo.setAttribute("display", showDual ? "inline" : "none");
+          gNode.dualVisible = showDual;
+        }
+
+        const spinDeg = isUpper
+          ? Math.sin(animClock * 3.5 + note.timeMs * 0.01) * 7
+          : ((animClock * 54 + note.timeMs * 0.05) % 360);
+        gNode.g.setAttribute("transform", `translate(${headX.toFixed(1)}, ${laneY})`);
+        gNode.use.setAttribute("transform", `rotate(${spinDeg.toFixed(1)})`);
 
         if (showDual) {
           if (isUpper) dualCandidatesUpper.push({ x: headX, timeMs: note.timeMs });
@@ -1041,7 +923,7 @@ export function createPelicanStage(svgEl) {
     ringState.upper.holding = upperHoldingNow;
     ringState.lower.holding = lowerHoldingNow;
 
-    // Render Dual Chord Golden Resonance Beam between paired visible notes
+    // Render Dual Chord Golden Star-Strings between paired visible notes
     const usedLower = new Set();
     for (let u = 0; u < dualCandidatesUpper.length; u++) {
       const up = dualCandidatesUpper[u];
@@ -1057,28 +939,20 @@ export function createPelicanStage(svgEl) {
           }
           const midX = (up.x + lo.x) * 0.5;
           const midY = (upperY + lowerY) * 0.5;
-          const y1 = upperY + 34;
-          const y2 = lowerY - 34;
-          dNode.darkBacking.setAttribute("x1", up.x.toFixed(1));
-          dNode.darkBacking.setAttribute("y1", y1);
-          dNode.darkBacking.setAttribute("x2", lo.x.toFixed(1));
-          dNode.darkBacking.setAttribute("y2", y2);
-
           dNode.glowLine.setAttribute("x1", up.x.toFixed(1));
-          dNode.glowLine.setAttribute("y1", y1);
+          dNode.glowLine.setAttribute("y1", upperY + 26);
           dNode.glowLine.setAttribute("x2", lo.x.toFixed(1));
-          dNode.glowLine.setAttribute("y2", y2);
+          dNode.glowLine.setAttribute("y2", lowerY - 26);
 
           dNode.coreLine.setAttribute("x1", up.x.toFixed(1));
-          dNode.coreLine.setAttribute("y1", y1);
+          dNode.coreLine.setAttribute("y1", upperY + 26);
           dNode.coreLine.setAttribute("x2", lo.x.toFixed(1));
-          dNode.coreLine.setAttribute("y2", y2);
+          dNode.coreLine.setAttribute("y2", lowerY - 26);
 
-          const starPulse = 0.9 + Math.sin(animClock * 11) * 0.16;
-          const starRot = ((animClock * 65) % 360).toFixed(1);
-          dNode.starGroup.setAttribute(
+          const starPulse = 0.85 + Math.sin(animClock * 11) * 0.2;
+          dNode.star.setAttribute(
             "transform",
-            `translate(${midX.toFixed(1)}, ${midY.toFixed(1)}) rotate(${starRot}) scale(${starPulse.toFixed(2)})`
+            `translate(${midX.toFixed(1)}, ${midY.toFixed(1)}) scale(${starPulse.toFixed(2)})`
           );
           break;
         }
@@ -1590,7 +1464,6 @@ export function createPelicanStage(svgEl) {
     update,
     renderNotes,
     triggerHit,
-    triggerDualResonance,
     triggerPressFeedback,
     triggerBell,
     setIdlePreview,
