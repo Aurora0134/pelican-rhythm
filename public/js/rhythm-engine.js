@@ -352,6 +352,7 @@ export function createRhythmEngine({
         const playToken = sessionToken;
         try {
           audioEl.playbackRate = playbackRate;
+          audioEl.volume = clampNumber(musicVolume, 0, 1, 0.765);
           audioEl.currentTime = targetAudioMs / 1000;
           const playPromise = audioEl.play();
           if (playPromise && typeof playPromise.catch === "function") {
@@ -986,6 +987,7 @@ export function createRhythmEngine({
         const targetAudio = audioEl;
         try {
           targetAudio.playbackRate = playbackRate;
+          targetAudio.volume = clampNumber(musicVolume, 0, 1, 0.765);
           await targetAudio.play();
         } catch {
           activateAudioFallback(token);

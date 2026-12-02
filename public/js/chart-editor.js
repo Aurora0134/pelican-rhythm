@@ -1062,6 +1062,7 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function commitMutation(mutator, { preSnapshot = null, markDirty = true } = {}) {
+    flushOffsetWheelSession({ commit: true });
     const before = preSnapshot || captureSnapshot();
     const changed = mutator();
     if (changed === false) return false;
@@ -1081,6 +1082,7 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function undo() {
+    flushOffsetWheelSession({ commit: true });
     if (state.undoStack.length === 0) return;
     const current = captureSnapshot();
     const prev = state.undoStack.pop();
@@ -1090,6 +1092,7 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function redo() {
+    flushOffsetWheelSession({ commit: true });
     if (state.redoStack.length === 0) return;
     const current = captureSnapshot();
     const next = state.redoStack.pop();
@@ -1288,6 +1291,33 @@ export function createChartEditor(containerEl, options = {}) {
     syncMixerUI();
   }
 
+  function positionMixerPopover() {
+    if (!state.mixerOpen || !els.mixerPopover || !root) return;
+    els.mixerPopover.style.left = "";
+    els.mixerPopover.style.right = "";
+    els.mixerPopover.style.transform = "";
+
+    const rootRect = root.getBoundingClientRect();
+    const popRect = els.mixerPopover.getBoundingClientRect();
+    if (rootRect.width <= 0 || popRect.width <= 0) return;
+
+    const minLeft = rootRect.left + 8;
+    const maxRight = rootRect.right - 8;
+
+    if (popRect.left < minLeft) {
+      els.mixerPopover.style.left = "0";
+      els.mixerPopover.style.right = "auto";
+      const updatedRect = els.mixerPopover.getBoundingClientRect();
+      if (updatedRect.right > maxRight) {
+        const shiftX = Math.max(minLeft - updatedRect.left, maxRight - updatedRect.right);
+        els.mixerPopover.style.transform = `translateX(${Math.round(shiftX)}px)`;
+      }
+    } else if (popRect.right > maxRight) {
+      const shiftX = maxRight - popRect.right;
+      els.mixerPopover.style.transform = `translateX(${Math.round(shiftX)}px)`;
+    }
+  }
+
   function setMixerOpen(open) {
     const next = Boolean(open);
     state.mixerOpen = next;
@@ -1296,7 +1326,14 @@ export function createChartEditor(containerEl, options = {}) {
       els.mixerBtn.classList.toggle("is-active", next);
       els.mixerBtn.setAttribute("aria-expanded", String(next));
     }
-    if (next) syncMixerUI();
+    if (next) {
+      syncMixerUI();
+      positionMixerPopover();
+    } else if (els.mixerPopover) {
+      els.mixerPopover.style.left = "";
+      els.mixerPopover.style.right = "";
+      els.mixerPopover.style.transform = "";
+    }
   }
 
   function setOffsetDragMode(enabled, { notify = false } = {}) {
@@ -1325,17 +1362,40 @@ export function createChartEditor(containerEl, options = {}) {
     return rounded >= 0 ? `+${rounded} ms` : `${rounded} ms`;
   }
 
-  function flushOffsetWheelSession() {
-    if (!state.offsetWheelSession) return;
-    clearTimeout(state.offsetWheelSession.timer);
+  function hasOffsetWheelNotesChanged(origNotes, currentNotes) {
+    if (!Array.isArray(origNotes) || !Array.isArray(currentNotes)) return false;
+    if (origNotes.length !== currentNotes.length) return true;
+    const origById = new Map(origNotes.map((n) => [n.id, n]));
+    for (const n of currentNotes) {
+      const orig = origById.get(n.id);
+      if (!orig || orig.timeMs !== n.timeMs || orig.durationMs !== n.durationMs || orig.lane !== n.lane) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function flushOffsetWheelSession({ commit = true } = {}) {
+    const session = state.offsetWheelSession;
+    if (!session) return;
+    clearTimeout(session.timer);
     state.offsetWheelSession = null;
+
+    if (!commit) return;
+    const offsetChanged = state.chart.offsetMs !== session.origOffsetMs;
+    const notesChanged = hasOffsetWheelNotesChanged(session.origNotes, state.chart.notes);
+    if (offsetChanged || notesChanged) {
+      pushUndoSnapshot(session.preSnapshot);
+      setDirty(state.currentRevision !== state.savedRevision);
+      updateHistoryButtons();
+    }
   }
 
   function applyOffsetChange(
     nextOffsetMs,
     { shiftNotes = state.shiftNotesWithOffset, recordUndo = true, preSnapshot = null } = {}
   ) {
-    flushOffsetWheelSession();
+    flushOffsetWheelSession({ commit: true });
     const clampedOffset = Math.round(clampNumber(nextOffsetMs, -10000, 10000, 0));
     const delta = clampedOffset - state.chart.offsetMs;
     if (delta === 0) {
@@ -1505,6 +1565,7 @@ export function createChartEditor(containerEl, options = {}) {
         if (state.isPlaying && audioEl.paused) {
           const myToken = audioLoadToken;
           audioEl.playbackRate = state.playbackRate;
+          applyAudioVolumeFromState();
           const p = audioEl.play();
           if (p && typeof p.catch === "function") {
             p.catch((err) => {
@@ -1972,6 +2033,7 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   async function saveChart() {
+    flushOffsetWheelSession({ commit: true });
     if (state.saving) return false;
     const draft = getDraftChart();
     const noteCheck = validateNotes(draft.notes);
@@ -2076,6 +2138,7 @@ export function createChartEditor(containerEl, options = {}) {
   function applyImportedChartData(rawChart, { syncId = false, markDirty = true } = {}) {
     const check = validateNotes(rawChart.notes || []);
     if (syncId && rawChart.id) {
+      flushOffsetWheelSession({ commit: false });
       state.chart.id = rawChart.id;
       if (rawChart.songId) state.chart.songId = rawChart.songId;
       if (rawChart.createdAt) state.chart.createdAt = rawChart.createdAt;
@@ -2122,6 +2185,7 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function handlePlaytestFrom() {
+    flushOffsetWheelSession({ commit: true });
     pause();
     const draft = getDraftChart();
     if (!callbacks.onPlaytestFrom) {
@@ -2132,6 +2196,7 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function requestClose() {
+    flushOffsetWheelSession({ commit: true });
     pause();
     if (!state.dirty) {
       callbacks.onClose?.();
@@ -2190,6 +2255,9 @@ export function createChartEditor(containerEl, options = {}) {
     }
 
     state.viewStartMs = clampViewStart(state.viewStartMs);
+    if (state.mixerOpen) {
+      positionMixerPopover();
+    }
     state.needsRedraw = true;
   }
 
@@ -3016,7 +3084,7 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function startOffsetDragInteraction(pointerId, pt) {
-    flushOffsetWheelSession();
+    flushOffsetWheelSession({ commit: true });
     state.interaction = {
       type: "drag-offset",
       pointerId,
@@ -3780,6 +3848,9 @@ export function createChartEditor(containerEl, options = {}) {
           handlePlaytestFrom();
           break;
         case "openSettings":
+          if (state.liveHoldMap.upper || state.liveHoldMap.lower) {
+            finalizeActiveLiveNotes();
+          }
           setMixerOpen(false);
           callbacks.onOpenSettings?.();
           break;
@@ -4029,6 +4100,9 @@ export function createChartEditor(containerEl, options = {}) {
         if (!state.offsetWheelSession) {
           state.offsetWheelSession = {
             preSnapshot: captureSnapshot(),
+            origOffsetMs: state.chart.offsetMs,
+            origNotes: deepCloneNotes(state.chart.notes),
+            shiftNotes: state.shiftNotesWithOffset,
             timer: null
           };
         } else {
@@ -4036,17 +4110,20 @@ export function createChartEditor(containerEl, options = {}) {
         }
 
         const session = state.offsetWheelSession;
-        const delta = nextOffset - state.chart.offsetMs;
+        const appliedDelta = nextOffset - session.origOffsetMs;
         state.chart.offsetMs = nextOffset;
-        if (state.shiftNotesWithOffset && state.chart.notes.length > 0) {
+        if (session.shiftNotes && session.origNotes.length > 0) {
           const maxTime = Math.max(state.totalDurationMs, 3600000);
+          const origById = new Map(session.origNotes.map((n) => [n.id, n]));
           for (const n of state.chart.notes) {
+            const orig = origById.get(n.id);
+            if (!orig) continue;
             if (n.type === "hold") {
-              const dur = Math.max(MIN_HOLD_DURATION_MS, Math.round(n.durationMs));
+              const dur = Math.max(MIN_HOLD_DURATION_MS, Math.round(orig.durationMs));
               const maxStart = Math.max(0, maxTime - dur);
-              n.timeMs = Math.round(clampNumber(n.timeMs + delta, 0, maxStart, 0));
+              n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDelta, 0, maxStart, 0));
             } else {
-              n.timeMs = Math.round(clampNumber(n.timeMs + delta, 0, maxTime, 0));
+              n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDelta, 0, maxTime, 0));
             }
           }
         }
@@ -4058,11 +4135,7 @@ export function createChartEditor(containerEl, options = {}) {
 
         session.timer = setTimeout(() => {
           if (state.offsetWheelSession !== session) return;
-          state.offsetWheelSession = null;
-          if (state.chart.offsetMs !== session.preSnapshot.offsetMs) {
-            pushUndoSnapshot(session.preSnapshot);
-            setDirty(state.currentRevision !== state.savedRevision);
-          }
+          flushOffsetWheelSession({ commit: true });
         }, 320);
       },
       { passive: false }
@@ -4199,7 +4272,7 @@ export function createChartEditor(containerEl, options = {}) {
     setRecordMode(false);
     setOffsetDragMode(false);
     setMixerOpen(false);
-    flushOffsetWheelSession();
+    flushOffsetWheelSession({ commit: false });
     applyAudioVolumeFromState();
     setDirty(false);
     updateHistoryButtons();
@@ -4225,7 +4298,7 @@ export function createChartEditor(containerEl, options = {}) {
   function destroy() {
     if (state.destroyed) return;
     pause();
-    flushOffsetWheelSession();
+    flushOffsetWheelSession({ commit: false });
     state.destroyed = true;
     cancelAnimationFrame(rafId);
     window.removeEventListener("keydown", handleKeyDown);
