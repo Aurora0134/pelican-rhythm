@@ -286,6 +286,53 @@ export function createSoundFx(initialVolumes = {}) {
     }
   }
 
+  function playDualResonance(judgement = "perfect") {
+    const ctx = ensureContext();
+    if (!ctx || muted || volumes.master <= 0 || volumes.sfx <= 0) return;
+    if (ctx.state === "suspended") {
+      ctx.resume().catch(() => {});
+    }
+
+    const now = ctx.currentTime + 0.001;
+    const qualityGain = judgement === "perfect" ? 1.0 : judgement === "great" ? 0.9 : 0.78;
+
+    // Warm fused chord shimmer: fifth + octave crystalline chime + crisp brass ping
+    scheduleTone(sfxGain, {
+      type: "triangle",
+      freqStart: 659.25,
+      freqEnd: 656,
+      startTime: now,
+      attack: 0.002,
+      decay: 0.21,
+      peakGain: 0.16 * qualityGain
+    });
+    scheduleTone(sfxGain, {
+      type: "sine",
+      freqStart: 1318.5,
+      freqEnd: 1314,
+      startTime: now,
+      attack: 0.0015,
+      decay: 0.24,
+      peakGain: 0.14 * qualityGain
+    });
+    scheduleTone(sfxGain, {
+      type: "sine",
+      freqStart: 1975.5,
+      freqEnd: 1970,
+      startTime: now + 0.008,
+      attack: 0.0015,
+      decay: 0.19,
+      peakGain: 0.095 * qualityGain
+    });
+    scheduleTransientBurst(sfxGain, {
+      startTime: now,
+      filterFreq: 4200,
+      q: 2.0,
+      gainPeak: 0.08 * qualityGain,
+      duration: 0.028
+    });
+  }
+
   function playHoldTick(lane = "upper") {
     const ctx = ensureContext();
     if (!ctx || muted || volumes.master <= 0 || volumes.sfx <= 0) return;
@@ -406,6 +453,7 @@ export function createSoundFx(initialVolumes = {}) {
   return {
     unlock,
     playHit,
+    playDualResonance,
     playHoldTick,
     playMetronome,
     playBell,
