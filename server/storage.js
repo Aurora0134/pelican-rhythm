@@ -126,6 +126,12 @@ export class PelicanStorage {
       changed = true;
     }
     if (![catalog?.songs, catalog?.charts, catalog?.scores].every(Array.isArray)) throw new Error("Invalid catalog");
+    for (const chart of catalog.charts) {
+      if (chart.bpmChanges === undefined || chart.bpmChanges === null) {
+        chart.bpmChanges = [];
+        changed = true;
+      }
+    }
 
     const file = this.mediaPath(DEMO_SONG.audioFilename);
     try {

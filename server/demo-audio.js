@@ -20,25 +20,27 @@ export const DEMO_SONG = Object.freeze({
   builtin: true
 });
 
-// Four-beat count-in, then 15 measures. Times and synthesis share the same beat grid.
-const phrases = [
-  [[0, "upper"], [1, "lower"], [2, "upper"], [3, "lower"]],
-  [[0, "upper"], [0, "lower"], [1.5, "upper"], [2, "lower", 1.5]],
-  [[0, "lower"], [1, "upper", 2], [2, "lower"], [3, "lower"]],
-  [[0, "upper"], [1, "lower"], [2.5, "lower"], [3, "upper"], [3, "lower"]]
+// Four-beat count-in, then the reviewed 60-note demo chart.
+const demoNotes = [
+  [2000, "upper", "tap", 0], [2500, "lower", "tap", 0], [3000, "upper", "tap", 0], [3500, "lower", "tap", 0],
+  [4000, "upper", "tap", 0], [4000, "lower", "tap", 0], [4500, "upper", "tap", 0], [5000, "lower", "hold", 750],
+  [6000, "lower", "tap", 0], [6500, "upper", "hold", 1000], [7000, "lower", "tap", 0], [7500, "lower", "tap", 0],
+  [8000, "upper", "tap", 0], [8500, "lower", "tap", 0], [9000, "lower", "tap", 0], [10000, "upper", "tap", 0],
+  [10000, "lower", "tap", 0], [10500, "lower", "tap", 0], [11000, "upper", "tap", 0], [11500, "lower", "tap", 0],
+  [12000, "upper", "tap", 0], [12000, "lower", "tap", 0], [12500, "upper", "tap", 0], [13000, "lower", "hold", 750],
+  [14000, "lower", "tap", 0], [14500, "upper", "hold", 1000], [15000, "lower", "tap", 0], [15500, "lower", "tap", 0],
+  [16000, "upper", "tap", 0], [16500, "lower", "tap", 0], [17000, "lower", "tap", 0], [18000, "upper", "tap", 0],
+  [18000, "lower", "tap", 0], [18500, "lower", "tap", 0], [19000, "lower", "tap", 0], [19500, "lower", "tap", 0],
+  [20000, "upper", "tap", 0], [20000, "lower", "tap", 0], [20500, "upper", "tap", 0], [21000, "lower", "hold", 750],
+  [22000, "lower", "tap", 0], [22500, "upper", "hold", 1000], [23000, "lower", "tap", 0], [23500, "lower", "tap", 0],
+  [24000, "upper", "tap", 0], [24500, "lower", "tap", 0], [25000, "lower", "tap", 0], [26000, "upper", "tap", 0],
+  [26000, "lower", "tap", 0], [26500, "upper", "tap", 0], [27000, "upper", "tap", 0], [27500, "upper", "tap", 0],
+  [28000, "upper", "tap", 0], [28000, "lower", "tap", 0], [28500, "upper", "tap", 0], [29000, "lower", "hold", 750],
+  [30000, "lower", "tap", 0], [30500, "upper", "hold", 1000], [31000, "lower", "tap", 0], [31500, "lower", "tap", 0]
 ];
-const notes = [];
-for (let measure = 0; measure < 15; measure++) {
-  for (const [beat, lane, length = 0] of phrases[measure % phrases.length]) {
-    notes.push(Object.freeze({
-      id: `note-${notes.length + 1}`,
-      lane,
-      type: length ? "hold" : "tap",
-      timeMs: (4 + measure * 4 + beat) * BEAT_MS,
-      durationMs: length * BEAT_MS
-    }));
-  }
-}
+const notes = demoNotes.map(([timeMs, lane, type, durationMs], index) => Object.freeze({
+  id: `note-${index + 1}`, lane, type, timeMs, durationMs
+}));
 
 export const DEMO_CHART = Object.freeze({
   id: "chart-demo-normal",
@@ -51,7 +53,8 @@ export const DEMO_CHART = Object.freeze({
   offsetMs: 0,
   noteSpeed: 1,
   version: CHART_VERSION,
-  notes: Object.freeze(notes)
+  notes: Object.freeze(notes),
+  bpmChanges: Object.freeze([])
 });
 
 // Original synthesized tones; no samples or external audio assets.
