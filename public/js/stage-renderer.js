@@ -261,6 +261,10 @@ export function createPelicanStage(svgEl) {
   const lowerJudgeFlash = q("#lowerJudgeFlash");
 
   const dualChordLayer = q("#dualChordLayer");
+  const upperWingGuidePath = q("#upperWingGuidePath");
+  const lowerWingGuidePath = q("#lowerWingGuidePath");
+  let upperWingGuideOpacity = 0;
+  let lowerWingGuideOpacity = 0;
   const holdRibbonLayer = q("#holdRibbonLayer");
   const noteGlyphLayer = q("#noteGlyphLayer");
   const fxLayer = q("#fxLayer");
@@ -362,6 +366,20 @@ export function createPelicanStage(svgEl) {
     dualChordLayer.appendChild(g);
     const entry = { g, glowLine, coreLine, star, visible: false };
     dualPool.push(entry);
+    return entry;
+  }
+
+  const sameLanePool = [];
+  function acquireSameLaneNode(index) {
+    if (index < sameLanePool.length) return sameLanePool[index];
+    const g = createSvgEl("g", { display: "none", "pointer-events": "none" });
+    const glow = createSvgEl("line", { stroke: "#ffbd83", "stroke-width": 5, "stroke-linecap": "round", opacity: 0.28 });
+    const core = createSvgEl("line", { stroke: "#fff0d8", "stroke-width": 1.5, "stroke-linecap": "round", opacity: 0.88 });
+    g.appendChild(glow);
+    g.appendChild(core);
+    dualChordLayer.appendChild(g);
+    const entry = { g, glow, core, visible: false, lane: "upper" };
+    sameLanePool.push(entry);
     return entry;
   }
 
@@ -710,6 +728,10 @@ export function createPelicanStage(svgEl) {
   }
 
   function resetEffects() {
+    upperWingGuideOpacity = 0;
+    lowerWingGuideOpacity = 0;
+    upperWingGuidePath.setAttribute("opacity", "0");
+    lowerWingGuidePath.setAttribute("opacity", "0");
     heroJumpY = 0;
     heroJumpVel = 0;
     heroBoostX = 0;
@@ -763,6 +785,12 @@ export function createPelicanStage(svgEl) {
         entry.visible = false;
       }
     }
+    for (const entry of sameLanePool) {
+      if (entry.visible) {
+        entry.g.setAttribute("display", "none");
+        entry.visible = false;
+      }
+    }
   }
 
   // ---------- 5. Pooled Note, Hold Ribbon & Dual Chord Renderer ----------
@@ -777,12 +805,28 @@ export function createPelicanStage(svgEl) {
     let glyphIdx = 0;
     let holdIdx = 0;
     let dualIdx = 0;
+    let sameLaneIdx = 0;
+    let hasUpperWing = false;
+    let hasLowerWing = false;
+
+    const mergeSpan = travelDist * 0.36;
+    const mergeStartX = judgeX + mergeSpan;
+    const computeWingY = (lane, x) => {
+      const yBase = lane === "upper" ? upperY : lowerY;
+      const offset = (lane === "upper" ? -1 : 1) * STAGE_LAYOUT.wingOffsetY;
+      if (x >= mergeStartX) return yBase + offset;
+      if (x < judgeX) return yBase;
+      const t = clamp((x - judgeX) / mergeSpan, 0, 1);
+      const ease = t * t * (3 - 2 * t);
+      return yBase + offset * ease;
+    };
 
     let upperHoldingNow = false;
     let lowerHoldingNow = false;
 
     const dualCandidatesUpper = [];
     const dualCandidatesLower = [];
+    const sameLaneCandidates = { upper: [], lower: [] };
 
     for (let i = 0; i < notesRenderState.length; i++) {
       const note = notesRenderState[i];
@@ -794,6 +838,19 @@ export function createPelicanStage(svgEl) {
       const isUpper = note.lane === "upper";
       const laneY = isUpper ? upperY : lowerY;
       const headX = timeToX(note.timeMs);
+      const noteY = note.slot === 1 ? computeWingY(note.lane, headX) : laneY;
+      const noteVisible = headX <= spawnX + 90 && headX >= judgeX - 180;
+      if (note.slot === 1 && noteVisible) {
+        if (isUpper) hasUpperWing = true;
+        else hasLowerWing = true;
+      }
+      if ((noteVisible || note.state === "holding") && note.hasSameLanePartner && (note.state === "pending" || note.state === "holding")) {
+        sameLaneCandidates[note.lane].push({
+          note,
+          x: note.state === "holding" && note.type === "hold" ? judgeX : headX,
+          y: note.slot === 1 ? noteY : laneY
+        });
+      }
 
       if (note.type === "hold") {
         const endMs = note.timeMs + (note.durationMs || 0);
@@ -863,12 +920,14 @@ export function createPelicanStage(svgEl) {
           gNode.g.setAttribute("display", "inline");
           gNode.visible = true;
         }
-        const targetHref = isUpper ? "#upperPrismGlyph" : "#lowerDiscGlyph";
+        const targetHref = note.slot === 1
+          ? (isUpper ? "#upperWingTapGlyph" : "#lowerWingTapGlyph")
+          : (isUpper ? "#upperPrismGlyph" : "#lowerDiscGlyph");
         if (gNode.href !== targetHref) {
           gNode.use.setAttribute("href", targetHref);
           gNode.href = targetHref;
         }
-        const showDual = Boolean(note.isDual) && !isHolding;
+        const showDual = Boolean(note.isDual) && note.slot === 0 && !isHolding;
         if (gNode.dualVisible !== showDual) {
           gNode.dualHalo.setAttribute("display", showDual ? "inline" : "none");
           gNode.dualVisible = showDual;
@@ -895,22 +954,31 @@ export function createPelicanStage(svgEl) {
           gNode.g.setAttribute("display", "inline");
           gNode.visible = true;
         }
-        const targetHref = isUpper ? "#upperPrismGlyph" : "#lowerDiscGlyph";
+        const targetHref = note.slot === 1
+          ? (isUpper ? "#upperWingTapGlyph" : "#lowerWingTapGlyph")
+          : (isUpper ? "#upperPrismGlyph" : "#lowerDiscGlyph");
         if (gNode.href !== targetHref) {
           gNode.use.setAttribute("href", targetHref);
           gNode.href = targetHref;
         }
-        const showDual = Boolean(note.isDual);
+        const showDual = Boolean(note.isDual) && note.slot === 0;
         if (gNode.dualVisible !== showDual) {
           gNode.dualHalo.setAttribute("display", showDual ? "inline" : "none");
           gNode.dualVisible = showDual;
         }
 
-        const spinDeg = isUpper
-          ? Math.sin(animClock * 3.5 + note.timeMs * 0.01) * 7
-          : ((animClock * 54 + note.timeMs * 0.05) % 360);
-        gNode.g.setAttribute("transform", `translate(${headX.toFixed(1)}, ${laneY})`);
-        gNode.use.setAttribute("transform", `rotate(${spinDeg.toFixed(1)})`);
+        let rotation;
+        if (note.slot === 1) {
+          const mergeT = clamp((headX - judgeX) / mergeSpan, 0, 1);
+          const slope = STAGE_LAYOUT.wingOffsetY * 6 * mergeT * (1 - mergeT) / mergeSpan;
+          rotation = (isUpper ? 1 : -1) * Math.min(14, Math.atan(slope) * 180 / Math.PI);
+        } else {
+          rotation = isUpper
+            ? Math.sin(animClock * 3.5 + note.timeMs * 0.01) * 7
+            : ((animClock * 54 + note.timeMs * 0.05) % 360);
+        }
+        gNode.g.setAttribute("transform", `translate(${headX.toFixed(1)}, ${noteY.toFixed(1)})`);
+        gNode.use.setAttribute("transform", `rotate(${rotation.toFixed(1)})`);
 
         if (showDual) {
           if (isUpper) dualCandidatesUpper.push({ x: headX, timeMs: note.timeMs });
@@ -922,6 +990,41 @@ export function createPelicanStage(svgEl) {
     // Update holding indicators for continuous sparks & hero posture
     ringState.upper.holding = upperHoldingNow;
     ringState.lower.holding = lowerHoldingNow;
+
+    const guideStep = 0.08;
+    upperWingGuideOpacity = lerp(upperWingGuideOpacity, hasUpperWing ? 0.58 : 0, guideStep);
+    lowerWingGuideOpacity = lerp(lowerWingGuideOpacity, hasLowerWing ? 0.58 : 0, guideStep);
+    upperWingGuidePath.setAttribute("opacity", upperWingGuideOpacity.toFixed(3));
+    lowerWingGuidePath.setAttribute("opacity", lowerWingGuideOpacity.toFixed(3));
+
+    for (const lane of ["upper", "lower"]) {
+      const entries = sameLaneCandidates[lane];
+      const usedWings = new Set();
+      for (let a = 0; a < entries.length; a++) {
+        const first = entries[a];
+        if (first.note.slot !== 0) continue;
+        const mate = entries.find((item) => item.note.slot === 1 && !usedWings.has(item) &&
+          Math.abs(item.note.timeMs - first.note.timeMs) <= DUAL_SYNC_WINDOW_MS);
+        if (!mate) continue;
+        usedWings.add(mate);
+        const connector = acquireSameLaneNode(sameLaneIdx++);
+        if (!connector.visible) {
+          connector.g.setAttribute("display", "inline");
+          connector.visible = true;
+        }
+        const color = lane === "upper" ? ["#ffbd83", "#fff0d8"] : ["#79eee5", "#efffff"];
+        connector.glow.setAttribute("stroke", color[0]);
+        connector.core.setAttribute("stroke", color[1]);
+        connector.glow.setAttribute("x1", first.x.toFixed(1));
+        connector.glow.setAttribute("y1", first.y.toFixed(1));
+        connector.glow.setAttribute("x2", mate.x.toFixed(1));
+        connector.glow.setAttribute("y2", mate.y.toFixed(1));
+        connector.core.setAttribute("x1", first.x.toFixed(1));
+        connector.core.setAttribute("y1", first.y.toFixed(1));
+        connector.core.setAttribute("x2", mate.x.toFixed(1));
+        connector.core.setAttribute("y2", mate.y.toFixed(1));
+      }
+    }
 
     // Render Dual Chord Golden Star-Strings between paired visible notes
     const usedLower = new Set();
@@ -976,6 +1079,12 @@ export function createPelicanStage(svgEl) {
       if (dualPool[i].visible) {
         dualPool[i].g.setAttribute("display", "none");
         dualPool[i].visible = false;
+      }
+    }
+    for (let i = sameLaneIdx; i < sameLanePool.length; i++) {
+      if (sameLanePool[i].visible) {
+        sameLanePool[i].g.setAttribute("display", "none");
+        sameLanePool[i].visible = false;
       }
     }
   }
