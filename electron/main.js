@@ -7,6 +7,7 @@ const { app, BrowserWindow, dialog, Menu, session, shell } = electron;
 
 const title = "晚风节拍 · 鹈鹕号";
 const dirname = path.dirname(fileURLToPath(import.meta.url));
+const iconPath = path.join(dirname, "assets", "icon.png");
 let mainWindow;
 let serverStarting;
 let quitting = false;
@@ -42,6 +43,7 @@ function createWindow(origin) {
     minHeight: 640,
     center: true,
     backgroundColor: "#0d1328",
+    icon: iconPath,
     title,
     show: false,
     webPreferences: {

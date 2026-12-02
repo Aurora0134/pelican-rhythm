@@ -1184,7 +1184,7 @@
     min-width: 152px;
   }
 
-  .pe-range {
+  .pe-range:not(.pe-range-full) {
     width: 78px;
   }
 }
