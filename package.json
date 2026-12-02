@@ -25,6 +25,7 @@
     },
     "files": [
       "electron/**/*",
+      "!electron/build/**/*",
       "server/**/*",
       "shared/**/*",
       "public/**/*",

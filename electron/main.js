@@ -71,6 +71,9 @@ function createWindow(origin) {
     if (handOff) openExternal(url);
   };
   contents.on("will-navigate", (event, url) => guardNavigation(event, url, true));
+  contents.on("will-frame-navigate", (event, url, _isInPlace, isMainFrame) => {
+    if (!(event.isMainFrame ?? isMainFrame)) guardNavigation(event, url, false);
+  });
   contents.on("will-redirect", (event, url) => guardNavigation(event, url, false));
   contents.setWindowOpenHandler(({ url: value }) => {
     const url = parseUrl(value);
@@ -96,14 +99,19 @@ function createWindow(origin) {
 }
 
 function configureDownloads(origin) {
-  session.defaultSession.on("will-download", (event, item, contents) => {
+  session.defaultSession.on("will-download", (_event, item, contents) => {
     const url = parseUrl(item.getURL());
-    const filename = path.basename(item.getFilename());
-    if (!mainWindow || contents !== mainWindow.webContents || url?.origin !== origin ||
-        !["http:", "blob:"].includes(url.protocol) || path.extname(filename).toLowerCase() !== ".json") {
-      event.preventDefault();
+    if (url?.origin !== origin) {
+      item.cancel();
       return;
     }
+
+    if (!mainWindow || contents !== mainWindow.webContents) return;
+    const filename = path.basename(item.getFilename());
+    const isChartExport = url.protocol === "http:" && /^\/api\/charts\/[^/]+\/export$/.test(url.pathname);
+    const isChartBlob = url.protocol === "blob:" && path.extname(filename).toLowerCase() === ".json";
+    if (!isChartExport && !isChartBlob) return;
+
     item.setSaveDialogOptions({
       title: "保存谱面",
       defaultPath: path.join(app.getPath("downloads"), filename),
