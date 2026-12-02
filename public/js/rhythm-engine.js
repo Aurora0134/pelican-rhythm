@@ -169,7 +169,7 @@ export function createRhythmEngine({
       }))
       .sort((a, b) => a.timeMs - b.timeMs);
 
-    const { dualIds, pairs } = computeDualPairs(sourceNotes);
+    const { pairs } = computeDualPairs(sourceNotes);
 
     tapCount = 0;
     holdCount = 0;
@@ -200,7 +200,7 @@ export function createRhythmEngine({
         timeMs,
         durationMs: duration,
         endTimeMs: timeMs + duration,
-        isDual: dualIds.has(n.id),
+        isDual: false,
         dualPair: null,
         state: skipped ? "skipped" : "pending", // "skipped" | "pending" | "holding" | "hit" | "missed"
         headJudged: skipped,
@@ -212,9 +212,14 @@ export function createRhythmEngine({
       byId.set(runtimeNote.id, runtimeNote);
     }
 
-    // Bind strict 1-to-1 dual pair resonance trackers for active (non-skipped) pairs
-    for (let i = 0; i < pairs.length; i++) {
-      const pair = pairs[i];
+    // Bind strict 1-to-1 dual pair resonance trackers (closest pair first) for active notes
+    const sortedPairs = [...pairs].sort(
+      (a, b) =>
+        Math.abs(a.upper.timeMs - a.lower.timeMs) - Math.abs(b.upper.timeMs - b.lower.timeMs) ||
+        a.timeMs - b.timeMs
+    );
+    for (let i = 0; i < sortedPairs.length; i++) {
+      const pair = sortedPairs[i];
       const up = byId.get(pair.upper.id);
       const lo = byId.get(pair.lower.id);
       if (!up || !lo || up.state === "skipped" || lo.state === "skipped") continue;
@@ -226,6 +231,8 @@ export function createRhythmEngine({
         lowerJudgement: null,
         resonanceFired: false
       };
+      up.isDual = true;
+      lo.isDual = true;
       up.dualPair = tracker;
       lo.dualPair = tracker;
     }

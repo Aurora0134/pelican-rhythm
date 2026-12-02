@@ -900,6 +900,36 @@ export function createPelicanStage(svgEl) {
     const dualCandidatesUpper = [];
     const dualCandidatesLower = [];
 
+    const renderHeadGlyph = ({ drawX, laneY, isUpper, showDual, scale = 1, spinDeg = 0 }) => {
+      const gNode = acquireGlyphNode(glyphIdx++);
+      if (!gNode.visible) {
+        gNode.g.setAttribute("display", "inline");
+        gNode.visible = true;
+      }
+      const targetHref = showDual
+        ? isUpper
+          ? "#upperDualPrismGlyph"
+          : "#lowerDualDiscGlyph"
+        : isUpper
+          ? "#upperPrismGlyph"
+          : "#lowerDiscGlyph";
+      if (gNode.href !== targetHref) {
+        gNode.use.setAttribute("href", targetHref);
+        gNode.href = targetHref;
+      }
+      if (gNode.dualVisible !== showDual) {
+        gNode.dualHalo.setAttribute("display", showDual ? "inline" : "none");
+        gNode.dualVisible = showDual;
+      }
+      const scaleSuffix = scale !== 1 ? ` scale(${scale.toFixed(3)})` : "";
+      gNode.g.setAttribute("transform", `translate(${drawX.toFixed(1)}, ${laneY})${scaleSuffix}`);
+      gNode.use.setAttribute("transform", `rotate(${spinDeg.toFixed(1)})`);
+      if (showDual) {
+        const haloRot = ((animClock * 42 * (isUpper ? 1 : -1)) % 360).toFixed(1);
+        gNode.dualHalo.setAttribute("transform", `rotate(${haloRot})`);
+      }
+    };
+
     for (let i = 0; i < notesRenderState.length; i++) {
       const note = notesRenderState[i];
       if (!note) continue;
@@ -974,27 +1004,7 @@ export function createPelicanStage(svgEl) {
         );
 
         // Render head glyph (locked at judgeX with glowing pulse when holding)
-        const gNode = acquireGlyphNode(glyphIdx++);
-        if (!gNode.visible) {
-          gNode.g.setAttribute("display", "inline");
-          gNode.visible = true;
-        }
         const showDual = Boolean(note.isDual) && !isHolding;
-        const targetHref = showDual
-          ? isUpper
-            ? "#upperDualPrismGlyph"
-            : "#lowerDualDiscGlyph"
-          : isUpper
-            ? "#upperPrismGlyph"
-            : "#lowerDiscGlyph";
-        if (gNode.href !== targetHref) {
-          gNode.use.setAttribute("href", targetHref);
-          gNode.href = targetHref;
-        }
-        if (gNode.dualVisible !== showDual) {
-          gNode.dualHalo.setAttribute("display", showDual ? "inline" : "none");
-          gNode.dualVisible = showDual;
-        }
         const drawX = isHolding ? judgeX : headX;
         const holdScale = isHolding ? 1.08 + Math.sin(animClock * 26) * 0.06 : 1.0;
         const spinDeg = showDual
@@ -1002,15 +1012,7 @@ export function createPelicanStage(svgEl) {
           : isUpper
             ? Math.sin(animClock * 4 + i) * 6
             : (animClock * 48) % 360;
-        gNode.g.setAttribute(
-          "transform",
-          `translate(${drawX.toFixed(1)}, ${laneY}) scale(${holdScale.toFixed(3)})`
-        );
-        gNode.use.setAttribute("transform", `rotate(${spinDeg.toFixed(1)})`);
-        if (showDual) {
-          const haloRot = ((animClock * 42 * (isUpper ? 1 : -1)) % 360).toFixed(1);
-          gNode.dualHalo.setAttribute("transform", `rotate(${haloRot})`);
-        }
+        renderHeadGlyph({ drawX, laneY, isUpper, showDual, scale: holdScale, spinDeg });
 
         if (showDual) {
           if (isUpper) dualCandidatesUpper.push({ x: headX, timeMs: note.timeMs });
@@ -1020,39 +1022,13 @@ export function createPelicanStage(svgEl) {
         // Tap note
         if (headX > spawnX + 90 || headX < judgeX - 180) continue;
 
-        const gNode = acquireGlyphNode(glyphIdx++);
-        if (!gNode.visible) {
-          gNode.g.setAttribute("display", "inline");
-          gNode.visible = true;
-        }
         const showDual = Boolean(note.isDual);
-        const targetHref = showDual
-          ? isUpper
-            ? "#upperDualPrismGlyph"
-            : "#lowerDualDiscGlyph"
-          : isUpper
-            ? "#upperPrismGlyph"
-            : "#lowerDiscGlyph";
-        if (gNode.href !== targetHref) {
-          gNode.use.setAttribute("href", targetHref);
-          gNode.href = targetHref;
-        }
-        if (gNode.dualVisible !== showDual) {
-          gNode.dualHalo.setAttribute("display", showDual ? "inline" : "none");
-          gNode.dualVisible = showDual;
-        }
-
         const spinDeg = showDual
           ? 0
           : isUpper
             ? Math.sin(animClock * 3.5 + note.timeMs * 0.01) * 7
             : ((animClock * 54 + note.timeMs * 0.05) % 360);
-        gNode.g.setAttribute("transform", `translate(${headX.toFixed(1)}, ${laneY})`);
-        gNode.use.setAttribute("transform", `rotate(${spinDeg.toFixed(1)})`);
-        if (showDual) {
-          const haloRot = ((animClock * 42 * (isUpper ? 1 : -1)) % 360).toFixed(1);
-          gNode.dualHalo.setAttribute("transform", `rotate(${haloRot})`);
-        }
+        renderHeadGlyph({ drawX: headX, laneY, isUpper, showDual, spinDeg });
 
         if (showDual) {
           if (isUpper) dualCandidatesUpper.push({ x: headX, timeMs: note.timeMs });
