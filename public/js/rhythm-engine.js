@@ -6,7 +6,7 @@
 
 import {
   JUDGEMENT_WINDOWS_MS,
-  computeDualPairs,
+  DUAL_SYNC_WINDOW_MS,
   computeAccuracy,
   computeGrade,
   computeBadge,
@@ -169,14 +169,11 @@ export function createRhythmEngine({
       }))
       .sort((a, b) => a.timeMs - b.timeMs);
 
-    const { pairs } = computeDualPairs(sourceNotes);
-
     tapCount = 0;
     holdCount = 0;
     expectedTotalJudgements = 0;
 
     const list = [];
-    const byId = new Map();
     for (let i = 0; i < sourceNotes.length; i++) {
       const n = sourceNotes[i];
       const timeMs = n.timeMs;
@@ -209,32 +206,43 @@ export function createRhythmEngine({
         nextHoldTickMs: timeMs + HOLD_TICK_INTERVAL_MS
       };
       list.push(runtimeNote);
-      byId.set(runtimeNote.id, runtimeNote);
     }
 
-    // Bind strict 1-to-1 dual pair resonance trackers (closest pair first) for active notes
-    const sortedPairs = [...pairs].sort(
-      (a, b) =>
-        Math.abs(a.upper.timeMs - a.lower.timeMs) - Math.abs(b.upper.timeMs - b.lower.timeMs) ||
-        a.timeMs - b.timeMs
-    );
-    for (let i = 0; i < sortedPairs.length; i++) {
-      const pair = sortedPairs[i];
-      const up = byId.get(pair.upper.id);
-      const lo = byId.get(pair.lower.id);
-      if (!up || !lo || up.state === "skipped" || lo.state === "skipped") continue;
-      if (up.dualPair || lo.dualPair) continue;
-      const tracker = {
-        upperHit: false,
-        lowerHit: false,
-        upperJudgement: null,
-        lowerJudgement: null,
-        resonanceFired: false
-      };
-      up.isDual = true;
-      lo.isDual = true;
-      up.dualPair = tracker;
-      lo.dualPair = tracker;
+    // Bind strict 1-to-1 maximum-cardinality dual pairs on sorted active notes
+    // (For interval bipartite graphs with |u - l| <= DUAL_SYNC_WINDOW_MS, sorted two-pointer matching is exact.)
+    const activeUppers = [];
+    const activeLowers = [];
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i];
+      if (n.state === "skipped") continue;
+      if (n.lane === "upper") activeUppers.push(n);
+      else activeLowers.push(n);
+    }
+    let uIdx = 0;
+    let lIdx = 0;
+    while (uIdx < activeUppers.length && lIdx < activeLowers.length) {
+      const up = activeUppers[uIdx];
+      const lo = activeLowers[lIdx];
+      const diff = up.timeMs - lo.timeMs;
+      if (Math.abs(diff) <= DUAL_SYNC_WINDOW_MS) {
+        const tracker = {
+          upperHit: false,
+          lowerHit: false,
+          upperJudgement: null,
+          lowerJudgement: null,
+          resonanceFired: false
+        };
+        up.isDual = true;
+        lo.isDual = true;
+        up.dualPair = tracker;
+        lo.dualPair = tracker;
+        uIdx += 1;
+        lIdx += 1;
+      } else if (diff < 0) {
+        uIdx += 1;
+      } else {
+        lIdx += 1;
+      }
     }
 
     return list;
