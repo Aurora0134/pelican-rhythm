@@ -40,6 +40,7 @@ const DEFAULT_PREFS = Object.freeze({
   },
   volumes: {
     master: 0.85,
+    music: 0.9,
     sfx: 0.8,
     metronome: 0.72
   },
@@ -161,6 +162,7 @@ function loadPreferences() {
       },
       volumes: {
         master: clampNumber(parsed?.volumes?.master, 0, 1, DEFAULT_PREFS.volumes.master),
+        music: clampNumber(parsed?.volumes?.music, 0, 1, DEFAULT_PREFS.volumes.music),
         sfx: clampNumber(parsed?.volumes?.sfx, 0, 1, DEFAULT_PREFS.volumes.sfx),
         metronome: clampNumber(parsed?.volumes?.metronome, 0, 1, DEFAULT_PREFS.volumes.metronome)
       },
@@ -397,6 +399,8 @@ const dom = {
   settingMouseEnabled: byId("settingMouseEnabled"),
   settingMasterVolume: byId("settingMasterVolume"),
   masterVolumeValue: byId("masterVolumeValue"),
+  settingMusicVolume: byId("settingMusicVolume"),
+  musicVolumeValue: byId("musicVolumeValue"),
   settingSfxVolume: byId("settingSfxVolume"),
   sfxVolumeValue: byId("sfxVolumeValue"),
   settingMetronomeVolume: byId("settingMetronomeVolume"),
@@ -489,6 +493,9 @@ const rhythmEngine = createRhythmEngine({
 rhythmEngine.setKeyBindings(appState.prefs.keyBindings);
 rhythmEngine.setCalibrationMs(appState.prefs.calibrationMs);
 rhythmEngine.setNoteSpeedMultiplier(appState.prefs.noteSpeedMultiplier);
+rhythmEngine.setMusicVolume(
+  clampNumber(appState.prefs.volumes.master * appState.prefs.volumes.music, 0, 1, 0.765)
+);
 
 // ---------------------------------------------------------------------------
 // 空闲预览单 RAF 循环（与节奏引擎严格互斥，杜绝双循环叠加）
@@ -1296,12 +1303,54 @@ async function handlePlayFinish(result) {
 // ---------------------------------------------------------------------------
 // 内嵌制谱器管理（支持断点试玩无损往返）
 // ---------------------------------------------------------------------------
+function isAnyHostModalOpen() {
+  return [
+    dom.uploadModal,
+    dom.uploadSuccessModal,
+    dom.newChartModal,
+    dom.confirmModal,
+    dom.settingsModal
+  ].some((el) => el && !el.hidden);
+}
+
 function ensureEditorInstance() {
   if (appState.editorInstance) return appState.editorInstance;
 
   appState.editorInstance = createChartEditor(dom.editorMount, {
     soundFx,
     keyBindings: appState.prefs.keyBindings,
+    volumes: appState.prefs.volumes,
+    isHostModalOpen: isAnyHostModalOpen,
+
+    onOpenSettings() {
+      syncSettingsUI();
+      resetCalibrationDisplay();
+      switchSettingsTab("keys");
+      openModal(dom.settingsModal);
+    },
+
+    onVolumesChange(partialVolumes) {
+      if (!partialVolumes || typeof partialVolumes !== "object") return;
+      if (partialVolumes.master !== undefined) {
+        appState.prefs.volumes.master = clampNumber(partialVolumes.master, 0, 1, appState.prefs.volumes.master);
+      }
+      if (partialVolumes.music !== undefined) {
+        appState.prefs.volumes.music = clampNumber(partialVolumes.music, 0, 1, appState.prefs.volumes.music);
+      }
+      if (partialVolumes.sfx !== undefined) {
+        appState.prefs.volumes.sfx = clampNumber(partialVolumes.sfx, 0, 1, appState.prefs.volumes.sfx);
+      }
+      if (partialVolumes.metronome !== undefined) {
+        appState.prefs.volumes.metronome = clampNumber(
+          partialVolumes.metronome,
+          0,
+          1,
+          appState.prefs.volumes.metronome
+        );
+      }
+      syncSettingsUI();
+      applyPreferencesLive();
+    },
 
     async onSaveChart(draftChart) {
       if (!draftChart?.id) {
@@ -1425,6 +1474,7 @@ async function openEditorForChart(song, chart) {
 
   const editor = ensureEditorInstance();
   editor.setKeyBindings(appState.prefs.keyBindings);
+  editor.setVolumes?.(appState.prefs.volumes);
   editor.load({ song, chart });
   appState.editorLoadedSongId = song.id;
   appState.editorLoadedChartId = chart.id;
@@ -1786,11 +1836,14 @@ function syncSettingsUI() {
   dom.settingMouseEnabled.checked = Boolean(p.keyBindings.mouseEnabled);
 
   const masterPct = Math.round(p.volumes.master * 100);
+  const musicPct = Math.round(p.volumes.music * 100);
   const sfxPct = Math.round(p.volumes.sfx * 100);
   const metroPct = Math.round(p.volumes.metronome * 100);
 
   dom.settingMasterVolume.value = String(masterPct);
   dom.masterVolumeValue.textContent = `${masterPct}%`;
+  dom.settingMusicVolume.value = String(musicPct);
+  dom.musicVolumeValue.textContent = `${musicPct}%`;
   dom.settingSfxVolume.value = String(sfxPct);
   dom.sfxVolumeValue.textContent = `${sfxPct}%`;
   dom.settingMetronomeVolume.value = String(metroPct);
@@ -1806,11 +1859,19 @@ function syncSettingsUI() {
 function applyPreferencesLive() {
   savePreferences(appState.prefs);
   soundFx.setVolumes(appState.prefs.volumes);
+  const effectiveMusic = clampNumber(
+    appState.prefs.volumes.master * appState.prefs.volumes.music,
+    0,
+    1,
+    0.765
+  );
+  rhythmEngine.setMusicVolume(effectiveMusic);
   rhythmEngine.setKeyBindings(appState.prefs.keyBindings);
   rhythmEngine.setCalibrationMs(appState.prefs.calibrationMs);
   rhythmEngine.setNoteSpeedMultiplier(appState.prefs.noteSpeedMultiplier);
   if (appState.editorInstance) {
     appState.editorInstance.setKeyBindings(appState.prefs.keyBindings);
+    appState.editorInstance.setVolumes?.(appState.prefs.volumes);
   }
   updateHudKeyStripLabels();
 }
@@ -1948,6 +2009,9 @@ function stopCalibrationWizard() {
 }
 
 async function startCalibrationWizard() {
+  if (appState.mode === "editor" && appState.editorInstance) {
+    appState.editorInstance.pause();
+  }
   blurActiveElement();
   stopCalibrationWizard();
   appState.calibrationRecommendedMs = null;
@@ -2300,6 +2364,13 @@ function bindEvents() {
     applyPreferencesLive();
   });
 
+  dom.settingMusicVolume.addEventListener("input", () => {
+    const pct = Number(dom.settingMusicVolume.value);
+    appState.prefs.volumes.music = clampNumber(pct / 100, 0, 1, 0.9);
+    dom.musicVolumeValue.textContent = `${pct}%`;
+    applyPreferencesLive();
+  });
+
   dom.settingSfxVolume.addEventListener("input", () => {
     const pct = Number(dom.settingSfxVolume.value);
     appState.prefs.volumes.sfx = clampNumber(pct / 100, 0, 1, 0.8);
@@ -2417,6 +2488,7 @@ function bindEvents() {
 
         if (openModalEl) {
           event.preventDefault();
+          event.stopImmediatePropagation();
           closeModal(openModalEl);
           return;
         }

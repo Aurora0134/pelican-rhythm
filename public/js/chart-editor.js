@@ -127,6 +127,12 @@ function keyEventMatchesList(event, keyList) {
  */
 function createFallbackSoundFx() {
   let ctx = null;
+  const volumes = {
+    master: 0.85,
+    sfx: 0.8,
+    metronome: 0.72
+  };
+  let muted = false;
 
   function ensureContext() {
     if (!ctx && typeof window !== "undefined") {
@@ -145,9 +151,27 @@ function createFallbackSoundFx() {
     unlock() {
       ensureContext();
     },
+    setVolumes(next = {}) {
+      if (next.master !== undefined) volumes.master = clampNumber(next.master, 0, 1, volumes.master);
+      if (next.sfx !== undefined) volumes.sfx = clampNumber(next.sfx, 0, 1, volumes.sfx);
+      if (next.metronome !== undefined) volumes.metronome = clampNumber(next.metronome, 0, 1, volumes.metronome);
+      return this.getVolumes();
+    },
+    getVolumes() {
+      return {
+        master: volumes.master,
+        sfx: volumes.sfx,
+        metronome: volumes.metronome,
+        muted
+      };
+    },
+    setMuted(isMuted) {
+      muted = Boolean(isMuted);
+    },
     playHit(lane, _judgement = "perfect", isDual = false) {
       const ac = ensureContext();
-      if (!ac) return;
+      const vol = muted ? 0 : volumes.master * volumes.sfx;
+      if (!ac || vol <= 0) return;
       const now = ac.currentTime;
       const osc = ac.createOscillator();
       const gain = ac.createGain();
@@ -158,7 +182,7 @@ function createFallbackSoundFx() {
       osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.065);
 
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(isDual ? 0.16 : 0.13, now + 0.005);
+      gain.gain.linearRampToValueAtTime((isDual ? 0.16 : 0.13) * vol, now + 0.005);
       gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.08);
 
       osc.connect(gain);
@@ -168,7 +192,8 @@ function createFallbackSoundFx() {
     },
     playMetronome(isAccent = false) {
       const ac = ensureContext();
-      if (!ac) return;
+      const vol = muted ? 0 : volumes.master * volumes.metronome;
+      if (!ac || vol <= 0) return;
       const now = ac.currentTime;
       const osc = ac.createOscillator();
       const gain = ac.createGain();
@@ -177,7 +202,7 @@ function createFallbackSoundFx() {
       osc.frequency.exponentialRampToValueAtTime(isAccent ? 860 : 620, now + 0.035);
 
       gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(isAccent ? 0.16 : 0.1, now + 0.003);
+      gain.gain.linearRampToValueAtTime((isAccent ? 0.16 : 0.1) * vol, now + 0.003);
       gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.045);
 
       osc.connect(gain);
@@ -351,6 +376,11 @@ function buildEditorMarkup() {
             <span>从此位置试玩</span>
           </button>
 
+          <button type="button" class="pe-btn pe-btn-ghost" data-action="openSettings" title="打开工作室设置">
+            <span class="pe-ico" aria-hidden="true">⚙</span>
+            <span>设置</span>
+          </button>
+
           <button type="button" class="pe-btn pe-btn-ghost pe-panel-toggle" data-action="togglePanel" title="展开或收起右侧属性面板" aria-expanded="true">
             属性面板 ⟩
           </button>
@@ -400,6 +430,34 @@ function buildEditorMarkup() {
           <button type="button" class="pe-toggle-chip is-active" data-action="toggleHitSound" aria-pressed="true" title="播放经过音符时触发打击提示音">
             打击提示音
           </button>
+          <div class="pe-mixer-wrap" data-el="mixerWrap">
+            <button type="button" class="pe-toggle-chip" data-action="toggleMixer" aria-expanded="false" aria-haspopup="true" title="快捷调节打击音、音乐与节拍器音量">
+              混音
+            </button>
+            <div class="pe-mixer-popover" data-el="mixerPopover" role="dialog" aria-label="快捷混音面板" hidden>
+              <div class="pe-mixer-row">
+                <div class="pe-mixer-meta">
+                  <label for="pe-mix-sfx">打击音效</label>
+                  <span data-el="mixSfxVal">80%</span>
+                </div>
+                <input id="pe-mix-sfx" type="range" class="pe-range pe-range-full" data-mixer-field="sfx" min="0" max="100" step="1" value="80" />
+              </div>
+              <div class="pe-mixer-row">
+                <div class="pe-mixer-meta">
+                  <label for="pe-mix-music">曲目音乐</label>
+                  <span data-el="mixMusicVal">90%</span>
+                </div>
+                <input id="pe-mix-music" type="range" class="pe-range pe-range-full" data-mixer-field="music" min="0" max="100" step="1" value="90" />
+              </div>
+              <div class="pe-mixer-row">
+                <div class="pe-mixer-meta">
+                  <label for="pe-mix-metro">节拍器</label>
+                  <span data-el="mixMetroVal">72%</span>
+                </div>
+                <input id="pe-mix-metro" type="range" class="pe-range pe-range-full" data-mixer-field="metronome" min="0" max="100" step="1" value="72" />
+              </div>
+            </div>
+          </div>
           <button type="button" class="pe-toggle-chip pe-rec-chip" data-action="toggleRecord" aria-pressed="false" title="实时录谱模式 (R)：播放时按上下轨快捷键即时落点">
             <span class="pe-rec-dot" aria-hidden="true"></span>
             <span>实时录谱</span>
@@ -438,7 +496,7 @@ function buildEditorMarkup() {
               </div>
               <div class="pe-status-ok" data-el="statusOk">
                 <span class="pe-ok-dot" aria-hidden="true"></span>
-                <span>谱面结构正常 · 左键铺面 · 右键快删 · Ctrl+滚轮缩放 · M 镜像选中</span>
+                <span>谱面结构正常 · 左键铺面 · 右键快删 · Alt+拖标尺调偏移 · Ctrl+滚轮缩放</span>
               </div>
             </div>
             <div class="pe-status-right">
@@ -491,7 +549,27 @@ function buildEditorMarkup() {
                 </div>
                 <div class="pe-field">
                   <label class="pe-label" for="pe-chart-offset">偏移 Offset (ms)</label>
-                  <input id="pe-chart-offset" type="number" class="pe-input" data-field="offsetMs" min="-10000" max="10000" step="1" />
+                  <input id="pe-chart-offset" type="number" class="pe-input" data-field="offsetMs" min="-10000" max="10000" step="1" title="悬停滚动滚轮可 ±1ms 微调（按住 Shift 为 ±10ms）" />
+                </div>
+              </div>
+
+              <div class="pe-offset-controls">
+                <div class="pe-offset-nudge-row" role="group" aria-label="偏移步进微调">
+                  <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm" data-offset-step="-10">-10</button>
+                  <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm" data-offset-step="-1">-1</button>
+                  <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm" data-offset-step="1">+1</button>
+                  <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm" data-offset-step="10">+10</button>
+                </div>
+
+                <label class="pe-offset-switch">
+                  <input type="checkbox" data-el="shiftNotesCheck" checked />
+                  <span>调整偏移时同步移动音符</span>
+                </label>
+
+                <div class="pe-offset-align-grid">
+                  <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm pe-offset-drag-btn" data-action="toggleOffsetDrag" aria-pressed="false">拖动网格对齐</button>
+                  <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm" data-action="alignOffsetToPlayhead">以播放头为第一拍</button>
+                  <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm pe-offset-align-wide" data-action="alignOffsetToSelected">以选中音符对齐第一拍</button>
                 </div>
               </div>
 
@@ -624,7 +702,10 @@ export function createChartEditor(containerEl, options = {}) {
     onExportChart: typeof options.onExportChart === "function" ? options.onExportChart : null,
     onImportChart: typeof options.onImportChart === "function" ? options.onImportChart : null,
     onDirtyChange: typeof options.onDirtyChange === "function" ? options.onDirtyChange : null,
-    onClose: typeof options.onClose === "function" ? options.onClose : null
+    onClose: typeof options.onClose === "function" ? options.onClose : null,
+    onOpenSettings: typeof options.onOpenSettings === "function" ? options.onOpenSettings : null,
+    onVolumesChange: typeof options.onVolumesChange === "function" ? options.onVolumesChange : null,
+    isHostModalOpen: typeof options.isHostModalOpen === "function" ? options.isHostModalOpen : null
   };
 
   containerEl.innerHTML = buildEditorMarkup();
@@ -673,6 +754,17 @@ export function createChartEditor(containerEl, options = {}) {
     snapBtn: root.querySelector('[data-action="toggleSnap"]'),
     metronomeBtn: root.querySelector('[data-action="toggleMetronome"]'),
     hitSoundBtn: root.querySelector('[data-action="toggleHitSound"]'),
+    mixerWrap: root.querySelector('[data-el="mixerWrap"]'),
+    mixerBtn: root.querySelector('[data-action="toggleMixer"]'),
+    mixerPopover: root.querySelector('[data-el="mixerPopover"]'),
+    mixSfxSlider: root.querySelector('[data-mixer-field="sfx"]'),
+    mixSfxVal: root.querySelector('[data-el="mixSfxVal"]'),
+    mixMusicSlider: root.querySelector('[data-mixer-field="music"]'),
+    mixMusicVal: root.querySelector('[data-el="mixMusicVal"]'),
+    mixMetroSlider: root.querySelector('[data-mixer-field="metronome"]'),
+    mixMetroVal: root.querySelector('[data-el="mixMetroVal"]'),
+    shiftNotesCheck: root.querySelector('[data-el="shiftNotesCheck"]'),
+    offsetDragBtn: root.querySelector('[data-action="toggleOffsetDrag"]'),
     recordBtn: root.querySelector('[data-action="toggleRecord"]'),
     recordSnapBtn: root.querySelector('[data-action="toggleRecordSnap"]'),
     panelToggleBtn: root.querySelector('[data-action="togglePanel"]'),
@@ -747,12 +839,23 @@ export function createChartEditor(containerEl, options = {}) {
     prevTickTimeMs: 0,
     autoFollow: true,
 
-    // 辅助开关
+    // 辅助开关与混音/偏移交互状态
     metronomeEnabled: false,
     hitSoundEnabled: true,
     recordMode: false,
     recordSnap: true,
     keyBindings: normalizeKeyBindings(options.keyBindings),
+    volumes: {
+      master: clampNumber(options.volumes?.master, 0, 1, 0.85),
+      music: clampNumber(options.volumes?.music, 0, 1, 0.9),
+      sfx: clampNumber(options.volumes?.sfx, 0, 1, 0.8),
+      metronome: clampNumber(options.volumes?.metronome, 0, 1, 0.72)
+    },
+    mixerOpen: false,
+    shortcutsSuspended: false,
+    shiftNotesWithOffset: true,
+    offsetDragMode: false,
+    offsetWheelSession: null,
 
     // 波形缓存（按 audioUrl）
     waveformCache: new Map(),
@@ -800,6 +903,7 @@ export function createChartEditor(containerEl, options = {}) {
   const audioEl = new Audio();
   audioEl.preload = "auto";
   audioEl.crossOrigin = "anonymous";
+  audioEl.volume = clampNumber(state.volumes.master * state.volumes.music, 0, 1, 0.765);
   if ("preservesPitch" in audioEl) audioEl.preservesPitch = true;
 
   let decodeAudioCtx = null;
@@ -1150,6 +1254,126 @@ export function createChartEditor(containerEl, options = {}) {
     state.needsRedraw = true;
   }
 
+  function applyAudioVolumeFromState() {
+    audioEl.volume = clampNumber(state.volumes.master * state.volumes.music, 0, 1, 0.765);
+  }
+
+  function syncMixerUI() {
+    const sfxPct = Math.round(state.volumes.sfx * 100);
+    const musicPct = Math.round(state.volumes.music * 100);
+    const metroPct = Math.round(state.volumes.metronome * 100);
+    if (els.mixSfxSlider) els.mixSfxSlider.value = String(sfxPct);
+    if (els.mixSfxVal) els.mixSfxVal.textContent = `${sfxPct}%`;
+    if (els.mixMusicSlider) els.mixMusicSlider.value = String(musicPct);
+    if (els.mixMusicVal) els.mixMusicVal.textContent = `${musicPct}%`;
+    if (els.mixMetroSlider) els.mixMetroSlider.value = String(metroPct);
+    if (els.mixMetroVal) els.mixMetroVal.textContent = `${metroPct}%`;
+  }
+
+  function setVolumes(nextVolumes = {}) {
+    if (!nextVolumes || typeof nextVolumes !== "object") return;
+    if (nextVolumes.master !== undefined) {
+      state.volumes.master = clampNumber(nextVolumes.master, 0, 1, state.volumes.master);
+    }
+    if (nextVolumes.music !== undefined) {
+      state.volumes.music = clampNumber(nextVolumes.music, 0, 1, state.volumes.music);
+    }
+    if (nextVolumes.sfx !== undefined) {
+      state.volumes.sfx = clampNumber(nextVolumes.sfx, 0, 1, state.volumes.sfx);
+    }
+    if (nextVolumes.metronome !== undefined) {
+      state.volumes.metronome = clampNumber(nextVolumes.metronome, 0, 1, state.volumes.metronome);
+    }
+    applyAudioVolumeFromState();
+    syncMixerUI();
+  }
+
+  function setMixerOpen(open) {
+    const next = Boolean(open);
+    state.mixerOpen = next;
+    if (els.mixerPopover) els.mixerPopover.hidden = !next;
+    if (els.mixerBtn) {
+      els.mixerBtn.classList.toggle("is-active", next);
+      els.mixerBtn.setAttribute("aria-expanded", String(next));
+    }
+    if (next) syncMixerUI();
+  }
+
+  function setOffsetDragMode(enabled, { notify = false } = {}) {
+    const next = Boolean(enabled);
+    if (state.offsetDragMode === next) return;
+    state.offsetDragMode = next;
+    if (els.offsetDragBtn) {
+      els.offsetDragBtn.classList.toggle("is-active", next);
+      els.offsetDragBtn.setAttribute("aria-pressed", String(next));
+      els.offsetDragBtn.textContent = next ? "退出网格拖动" : "拖动网格对齐";
+    }
+    updateCanvasCursor(state.hover);
+    state.needsRedraw = true;
+    if (notify && next) {
+      showToast("已开启网格拖动对齐：左右拖动时间轴即可将节拍线贴合波形特征点", "info");
+    }
+  }
+
+  function formatSignedOffsetLabel(ms) {
+    const rounded = Math.round(Number(ms) || 0);
+    return rounded >= 0 ? `偏移 +${rounded} ms` : `偏移 ${rounded} ms`;
+  }
+
+  function formatSignedMsToast(ms) {
+    const rounded = Math.round(Number(ms) || 0);
+    return rounded >= 0 ? `+${rounded} ms` : `${rounded} ms`;
+  }
+
+  function flushOffsetWheelSession() {
+    if (!state.offsetWheelSession) return;
+    clearTimeout(state.offsetWheelSession.timer);
+    state.offsetWheelSession = null;
+  }
+
+  function applyOffsetChange(
+    nextOffsetMs,
+    { shiftNotes = state.shiftNotesWithOffset, recordUndo = true, preSnapshot = null } = {}
+  ) {
+    flushOffsetWheelSession();
+    const clampedOffset = Math.round(clampNumber(nextOffsetMs, -10000, 10000, 0));
+    const delta = clampedOffset - state.chart.offsetMs;
+    if (delta === 0) {
+      syncMetaInputs();
+      return false;
+    }
+
+    const runMutation = () => {
+      state.chart.offsetMs = clampedOffset;
+      if (shiftNotes && state.chart.notes.length > 0) {
+        const maxTime = Math.max(state.totalDurationMs, 3600000);
+        for (const n of state.chart.notes) {
+          if (n.type === "hold") {
+            const dur = Math.max(MIN_HOLD_DURATION_MS, Math.round(n.durationMs));
+            const maxStart = Math.max(0, maxTime - dur);
+            n.timeMs = Math.round(clampNumber(n.timeMs + delta, 0, maxStart, 0));
+            n.durationMs = dur;
+          } else {
+            n.timeMs = Math.round(clampNumber(n.timeMs + delta, 0, maxTime, 0));
+          }
+        }
+      }
+      return true;
+    };
+
+    if (recordUndo) {
+      commitMutation(runMutation, { preSnapshot });
+    } else {
+      runMutation();
+      sortNotesInPlace(state.chart.notes);
+      recomputeDerivedState();
+      syncNoteInspector();
+      state.needsRedraw = true;
+    }
+    syncMetaInputs();
+    return true;
+  }
+
   // ---------------------------------------------------------------------------
   // 波形加载与解码
   // ---------------------------------------------------------------------------
@@ -1171,6 +1395,7 @@ export function createChartEditor(containerEl, options = {}) {
 
     audioEl.src = audioUrl;
     audioEl.playbackRate = state.playbackRate;
+    applyAudioVolumeFromState();
     audioEl.load();
 
     // 命中波形缓存
@@ -1323,6 +1548,7 @@ export function createChartEditor(containerEl, options = {}) {
       if (withinAudio) {
         const myToken = audioLoadToken;
         audioEl.playbackRate = state.playbackRate;
+        applyAudioVolumeFromState();
         try {
           if (audioEl.readyState >= 1) {
             audioEl.currentTime = state.currentTimeMs / 1000;
@@ -2303,6 +2529,39 @@ export function createChartEditor(containerEl, options = {}) {
     ctx.lineTo(state.mainWidth, RULER_HEIGHT + 0.5);
     ctx.stroke();
 
+    // 拖动网格对齐高亮第一拍 / 实时偏移引导线与数值浮标
+    if (state.offsetDragMode || state.interaction?.type === "drag-offset") {
+      const anchorX = timeToX(offset);
+      if (anchorX >= LANE_GUTTER_WIDTH - 2 && anchorX <= state.mainWidth + 2) {
+        ctx.strokeStyle = "rgba(255, 208, 107, 0.92)";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(anchorX, RULER_HEIGHT);
+        ctx.lineTo(anchorX, state.mainHeight);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (state.interaction?.type === "drag-offset") {
+        const badgeText = formatSignedOffsetLabel(state.chart.offsetMs);
+        ctx.font = "700 12px ui-monospace, SFMono-Regular, Menlo, monospace";
+        const textW = ctx.measureText(badgeText).width;
+        const boxW = textW + 18;
+        const boxH = 24;
+        const rawBx = (state.interaction.curX ?? LANE_GUTTER_WIDTH + 40) + 12;
+        const bx = clampNumber(rawBx, LANE_GUTTER_WIDTH + 8, state.mainWidth - boxW - 8, LANE_GUTTER_WIDTH + 8);
+        const by = RULER_HEIGHT + 10;
+        ctx.fillStyle = "rgba(18, 24, 48, 0.94)";
+        drawRoundedRect(ctx, bx, by, boxW, boxH, 7);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 208, 107, 0.85)";
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.fillStyle = "#ffe27a";
+        ctx.fillText(badgeText, bx + 9, by + 16);
+      }
+    }
+
     ctx.restore();
   }
 
@@ -2721,6 +2980,10 @@ export function createChartEditor(containerEl, options = {}) {
       els.mainCanvas.style.cursor = "ew-resize";
       return;
     }
+    if (state.interaction?.type === "drag-offset") {
+      els.mainCanvas.style.cursor = "ew-resize";
+      return;
+    }
     if (state.interaction?.type === "resize-tail") {
       els.mainCanvas.style.cursor = "ew-resize";
       return;
@@ -2731,6 +2994,10 @@ export function createChartEditor(containerEl, options = {}) {
     }
     if (!hover || hover.x < LANE_GUTTER_WIDTH) {
       els.mainCanvas.style.cursor = "default";
+      return;
+    }
+    if (state.offsetDragMode) {
+      els.mainCanvas.style.cursor = "ew-resize";
       return;
     }
     if (hover.y < RULER_HEIGHT) {
@@ -2748,6 +3015,22 @@ export function createChartEditor(containerEl, options = {}) {
     els.mainCanvas.style.cursor = state.tool === "select" ? "crosshair" : "pointer";
   }
 
+  function startOffsetDragInteraction(pointerId, pt) {
+    flushOffsetWheelSession();
+    state.interaction = {
+      type: "drag-offset",
+      pointerId,
+      startX: pt.x,
+      curX: pt.x,
+      origOffsetMs: state.chart.offsetMs,
+      origNotes: deepCloneNotes(state.chart.notes),
+      preSnapshot: captureSnapshot(),
+      shiftNotes: state.shiftNotesWithOffset
+    };
+    updateCanvasCursor(state.hover);
+    state.needsRedraw = true;
+  }
+
   function handleMainPointerDown(event) {
     if (event.button === 2) return; // 右键在 contextmenu 处理
     if (event.button !== 0) return;
@@ -2759,6 +3042,12 @@ export function createChartEditor(containerEl, options = {}) {
     if (pt.x < LANE_GUTTER_WIDTH) return;
 
     els.mainCanvas.setPointerCapture?.(event.pointerId);
+
+    // 0. 网格拖动对齐模式（拖动任意时间轴区域）或 Alt + 拖动顶部标尺
+    if (state.offsetDragMode || (pt.y < RULER_HEIGHT && event.altKey)) {
+      startOffsetDragInteraction(event.pointerId, pt);
+      return;
+    }
 
     // 1. 顶部标尺区域：立即定位播放头并支持拖动擦洗
     if (pt.y < RULER_HEIGHT) {
@@ -2917,6 +3206,34 @@ export function createChartEditor(containerEl, options = {}) {
       return;
     }
 
+    if (inter.type === "drag-offset") {
+      inter.curX = pt.x;
+      const deltaMs = Math.round(((pt.x - inter.startX) / state.pxPerSec) * 1000);
+      const nextOffset = Math.round(clampNumber(inter.origOffsetMs + deltaMs, -10000, 10000, 0));
+      const appliedDelta = nextOffset - inter.origOffsetMs;
+      state.chart.offsetMs = nextOffset;
+      if (inter.shiftNotes) {
+        const maxTime = Math.max(state.totalDurationMs, 3600000);
+        const origById = new Map(inter.origNotes.map((n) => [n.id, n]));
+        for (const n of state.chart.notes) {
+          const orig = origById.get(n.id);
+          if (!orig) continue;
+          if (n.type === "hold") {
+            const dur = Math.max(MIN_HOLD_DURATION_MS, Math.round(orig.durationMs));
+            const maxStart = Math.max(0, maxTime - dur);
+            n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDelta, 0, maxStart, 0));
+          } else {
+            n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDelta, 0, maxTime, 0));
+          }
+        }
+      }
+      recomputeDerivedState();
+      syncMetaInputs();
+      syncNoteInspector();
+      state.needsRedraw = true;
+      return;
+    }
+
     if (inter.type === "resize-tail") {
       const note = state.chart.notes.find((n) => n.id === inter.noteId);
       if (!note) return;
@@ -3012,6 +3329,15 @@ export function createChartEditor(containerEl, options = {}) {
     if (inter.type === "resize-tail" && inter.changed) {
       pushUndoSnapshot(inter.preSnapshot);
       setDirty(state.currentRevision !== state.savedRevision);
+    } else if (inter.type === "drag-offset") {
+      if (state.chart.offsetMs !== inter.origOffsetMs) {
+        sortNotesInPlace(state.chart.notes);
+        pushUndoSnapshot(inter.preSnapshot);
+        recomputeDerivedState();
+        syncMetaInputs();
+        syncNoteInspector();
+        setDirty(state.currentRevision !== state.savedRevision);
+      }
     } else if (inter.type === "move-notes" && inter.moved) {
       sortNotesInPlace(state.chart.notes);
       pushUndoSnapshot(inter.preSnapshot);
@@ -3173,8 +3499,15 @@ export function createChartEditor(containerEl, options = {}) {
     state.needsRedraw = true;
   }
 
+  function areShortcutsSuspended() {
+    if (state.shortcutsSuspended) return true;
+    if (callbacks.isHostModalOpen && callbacks.isHostModalOpen()) return true;
+    return false;
+  }
+
   function handleKeyDown(event) {
     if (state.destroyed || !isEditorVisible()) return;
+    if (areShortcutsSuspended()) return;
     const mod = event.ctrlKey || event.metaKey;
     const keyLower = (event.key || "").toLowerCase();
 
@@ -3185,9 +3518,19 @@ export function createChartEditor(containerEl, options = {}) {
       return;
     }
 
-    if (event.key === "Escape" && !els.leaveModal.hidden) {
-      els.leaveModal.hidden = true;
-      return;
+    if (event.key === "Escape") {
+      if (state.mixerOpen) {
+        setMixerOpen(false);
+        return;
+      }
+      if (!els.leaveModal.hidden) {
+        els.leaveModal.hidden = true;
+        return;
+      }
+      if (state.offsetDragMode) {
+        setOffsetDragMode(false);
+        return;
+      }
     }
 
     if (isEditableElement(event.target)) return;
@@ -3284,6 +3627,7 @@ export function createChartEditor(containerEl, options = {}) {
 
   function handleKeyUp(event) {
     if (state.destroyed || !state.recordMode) return;
+    if (areShortcutsSuspended()) return;
     for (const lane of ["upper", "lower"]) {
       const rec = state.liveHoldMap[lane];
       if (!rec) continue;
@@ -3353,8 +3697,24 @@ export function createChartEditor(containerEl, options = {}) {
   // ---------------------------------------------------------------------------
   // 界面控件事件绑定
   // ---------------------------------------------------------------------------
+  function handleDocumentPointerDown(event) {
+    if (state.destroyed || !state.mixerOpen) return;
+    if (els.mixerWrap && !els.mixerWrap.contains(event.target)) {
+      setMixerOpen(false);
+    }
+  }
+
   function bindUIEvents() {
     root.addEventListener("click", async (event) => {
+      const offsetStepBtn = event.target.closest("[data-offset-step]");
+      if (offsetStepBtn) {
+        const step = Number(offsetStepBtn.dataset.offsetStep);
+        if (Number.isFinite(step) && step !== 0) {
+          applyOffsetChange(state.chart.offsetMs + step);
+        }
+        return;
+      }
+
       const toolBtn = event.target.closest("[data-tool]");
       if (toolBtn) {
         setTool(toolBtn.dataset.tool);
@@ -3419,6 +3779,42 @@ export function createChartEditor(containerEl, options = {}) {
         case "playtest":
           handlePlaytestFrom();
           break;
+        case "openSettings":
+          setMixerOpen(false);
+          callbacks.onOpenSettings?.();
+          break;
+        case "toggleMixer":
+          setMixerOpen(!state.mixerOpen);
+          break;
+        case "toggleOffsetDrag":
+          setOffsetDragMode(!state.offsetDragMode, { notify: true });
+          break;
+        case "alignOffsetToPlayhead": {
+          const beatMs = getBeatMs();
+          const curMs = Math.round(state.currentTimeMs);
+          const nextOffset = curMs <= 10000 ? curMs : Math.round(curMs % beatMs);
+          applyOffsetChange(nextOffset);
+          showToast(`已对齐至第一拍（偏移 ${formatSignedMsToast(nextOffset)}）`, "success");
+          break;
+        }
+        case "alignOffsetToSelected": {
+          if (state.selectedIds.size !== 1) {
+            showToast("请先选中 1 个参照音符", "warn");
+            break;
+          }
+          const selId = Array.from(state.selectedIds)[0];
+          const refNote = state.chart.notes.find((n) => n.id === selId);
+          if (!refNote) {
+            showToast("请先选中 1 个参照音符", "warn");
+            break;
+          }
+          const beatMs = getBeatMs();
+          const refMs = Math.round(refNote.timeMs);
+          const nextOffset = refMs <= 10000 ? refMs : Math.round(refMs % beatMs);
+          applyOffsetChange(nextOffset, { shiftNotes: false });
+          showToast(`已对齐至第一拍（偏移 ${formatSignedMsToast(nextOffset)}）`, "success");
+          break;
+        }
         case "undo":
           undo();
           break;
@@ -3616,12 +4012,96 @@ export function createChartEditor(containerEl, options = {}) {
 
     fieldInputs.offsetMs.addEventListener("change", () => {
       const next = Math.round(clampNumber(fieldInputs.offsetMs.value, -10000, 10000, 0));
-      commitMutation(() => {
-        if (state.chart.offsetMs === next) return false;
-        state.chart.offsetMs = next;
-        return true;
+      applyOffsetChange(next);
+    });
+
+    fieldInputs.offsetMs.addEventListener(
+      "wheel",
+      (event) => {
+        event.preventDefault();
+        const step = event.shiftKey ? 10 : 1;
+        const dir = event.deltaY < 0 ? 1 : -1;
+        const nextOffset = Math.round(
+          clampNumber(state.chart.offsetMs + dir * step, -10000, 10000, 0)
+        );
+        if (nextOffset === state.chart.offsetMs) return;
+
+        if (!state.offsetWheelSession) {
+          state.offsetWheelSession = {
+            preSnapshot: captureSnapshot(),
+            timer: null
+          };
+        } else {
+          clearTimeout(state.offsetWheelSession.timer);
+        }
+
+        const session = state.offsetWheelSession;
+        const delta = nextOffset - state.chart.offsetMs;
+        state.chart.offsetMs = nextOffset;
+        if (state.shiftNotesWithOffset && state.chart.notes.length > 0) {
+          const maxTime = Math.max(state.totalDurationMs, 3600000);
+          for (const n of state.chart.notes) {
+            if (n.type === "hold") {
+              const dur = Math.max(MIN_HOLD_DURATION_MS, Math.round(n.durationMs));
+              const maxStart = Math.max(0, maxTime - dur);
+              n.timeMs = Math.round(clampNumber(n.timeMs + delta, 0, maxStart, 0));
+            } else {
+              n.timeMs = Math.round(clampNumber(n.timeMs + delta, 0, maxTime, 0));
+            }
+          }
+        }
+        sortNotesInPlace(state.chart.notes);
+        recomputeDerivedState();
+        syncMetaInputs();
+        syncNoteInspector();
+        state.needsRedraw = true;
+
+        session.timer = setTimeout(() => {
+          if (state.offsetWheelSession !== session) return;
+          state.offsetWheelSession = null;
+          if (state.chart.offsetMs !== session.preSnapshot.offsetMs) {
+            pushUndoSnapshot(session.preSnapshot);
+            setDirty(state.currentRevision !== state.savedRevision);
+          }
+        }, 320);
+      },
+      { passive: false }
+    );
+
+    if (els.shiftNotesCheck) {
+      els.shiftNotesCheck.addEventListener("change", () => {
+        state.shiftNotesWithOffset = els.shiftNotesCheck.checked;
       });
-      syncMetaInputs();
+    }
+
+    // 混音浮层滑块联动
+    const bindMixerSlider = (sliderEl, valEl, key, playPreview) => {
+      if (!sliderEl) return;
+      sliderEl.addEventListener("input", () => {
+        const pct = Number(sliderEl.value);
+        const val = clampNumber(pct / 100, 0, 1, state.volumes[key]);
+        state.volumes[key] = val;
+        if (valEl) valEl.textContent = `${pct}%`;
+        if (key === "music") {
+          applyAudioVolumeFromState();
+        } else {
+          soundFx?.setVolumes?.({ [key]: val });
+        }
+        callbacks.onVolumesChange?.({ [key]: val });
+      });
+      if (playPreview) {
+        sliderEl.addEventListener("change", playPreview);
+      }
+    };
+
+    bindMixerSlider(els.mixSfxSlider, els.mixSfxVal, "sfx", () => {
+      soundFx?.unlock?.();
+      soundFx?.playHit?.("upper", "perfect", false);
+    });
+    bindMixerSlider(els.mixMusicSlider, els.mixMusicVal, "music", null);
+    bindMixerSlider(els.mixMetroSlider, els.mixMetroVal, "metronome", () => {
+      soundFx?.unlock?.();
+      soundFx?.playMetronome?.(true);
     });
 
     // 单音符精细数值编辑
@@ -3678,6 +4158,7 @@ export function createChartEditor(containerEl, options = {}) {
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
     window.addEventListener("blur", handleWindowBlur);
+    document.addEventListener("pointerdown", handleDocumentPointerDown);
   }
 
   // ---------------------------------------------------------------------------
@@ -3716,6 +4197,10 @@ export function createChartEditor(containerEl, options = {}) {
     state.viewStartMs = 0;
     resetTapTempo();
     setRecordMode(false);
+    setOffsetDragMode(false);
+    setMixerOpen(false);
+    flushOffsetWheelSession();
+    applyAudioVolumeFromState();
     setDirty(false);
     updateHistoryButtons();
     recomputeDerivedState();
@@ -3733,14 +4218,20 @@ export function createChartEditor(containerEl, options = {}) {
     syncKeyBindingHints();
   }
 
+  function setShortcutsSuspended(suspended) {
+    state.shortcutsSuspended = Boolean(suspended);
+  }
+
   function destroy() {
     if (state.destroyed) return;
     pause();
+    flushOffsetWheelSession();
     state.destroyed = true;
     cancelAnimationFrame(rafId);
     window.removeEventListener("keydown", handleKeyDown);
     window.removeEventListener("keyup", handleKeyUp);
     window.removeEventListener("blur", handleWindowBlur);
+    document.removeEventListener("pointerdown", handleDocumentPointerDown);
     audioEl.removeEventListener("loadedmetadata", handleAudioLoadedMetadata);
     audioEl.removeEventListener("ended", handleAudioEnded);
     audioEl.removeEventListener("error", handleAudioError);
@@ -3774,6 +4265,8 @@ export function createChartEditor(containerEl, options = {}) {
     load,
     getDraftChart,
     setKeyBindings,
+    setVolumes,
+    setShortcutsSuspended,
     seekTo,
     pause,
     destroy

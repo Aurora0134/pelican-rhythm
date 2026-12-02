@@ -82,6 +82,7 @@ export function createRhythmEngine({
   let calibrationMs = 0;
   let noteSpeedMultiplier = 1.0;
   let playbackRate = 1.0;
+  let musicVolume = 0.9 * 0.85;
   let startTimeMs = 0;
   let isPlaytest = false;
   let durationMs = 0;
@@ -153,8 +154,7 @@ export function createRhythmEngine({
   }
 
   function getOffsetShiftMs() {
-    const chartOffset = Number(activeChart?.offsetMs ?? activeSong?.offsetMs ?? 0) || 0;
-    return chartOffset + calibrationMs;
+    return calibrationMs;
   }
 
   function buildRuntimeNotes(chart, playStartMs) {
@@ -872,6 +872,7 @@ export function createRhythmEngine({
     if (audioEl) {
       const targetAudio = audioEl;
       targetAudio.playbackRate = playbackRate;
+      targetAudio.volume = clampNumber(musicVolume, 0, 1, 0.765);
       if (targetAudio.error) {
         activateAudioFallback(token);
       } else if (targetAudio.readyState < 1) {
@@ -1062,6 +1063,14 @@ export function createRhythmEngine({
     return playbackRate;
   }
 
+  function setMusicVolume(vol) {
+    musicVolume = clampNumber(vol, 0, 1, 0.765);
+    if (audioEl) {
+      audioEl.volume = musicVolume;
+    }
+    return musicVolume;
+  }
+
   function getState() {
     return state;
   }
@@ -1089,6 +1098,7 @@ export function createRhythmEngine({
     setCalibrationMs,
     setNoteSpeedMultiplier,
     setPlaybackRate,
+    setMusicVolume,
     getState,
     getCurrentTimeMs,
     getStats,
