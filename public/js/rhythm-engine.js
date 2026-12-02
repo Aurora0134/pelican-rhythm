@@ -6,6 +6,7 @@
 
 import {
   JUDGEMENT_WINDOWS_MS,
+  DUAL_SYNC_WINDOW_MS,
   computeDualPairs,
   computeAccuracy,
   computeGrade,
@@ -163,13 +164,28 @@ export function createRhythmEngine({
       .map((n, i) => ({
         id: n.id || `note-${i + 1}`,
         lane: n.lane === "lower" ? "lower" : "upper",
-        type: n.type === "hold" ? "hold" : "tap",
+        slot: n.slot === 1 ? 1 : 0,
+        type: n.slot === 1 ? "tap" : n.type === "hold" ? "hold" : "tap",
         timeMs: Number(n.timeMs) || 0,
-        durationMs: n.type === "hold" ? Math.max(0, Number(n.durationMs) || 0) : 0
+        durationMs: n.slot !== 1 && n.type === "hold" ? Math.max(0, Number(n.durationMs) || 0) : 0
       }))
-      .sort((a, b) => a.timeMs - b.timeMs);
+      .sort((a, b) => a.timeMs - b.timeMs || (a.lane === b.lane ? 0 : a.lane === "upper" ? -1 : 1) || a.slot - b.slot);
 
-    const { dualIds } = computeDualPairs(sourceNotes);
+    const { dualIds } = computeDualPairs(sourceNotes.filter((note) => note.slot === 0));
+    for (let i = 0; i < sourceNotes.length; i++) {
+      const note = sourceNotes[i];
+      if (note.slot !== 0) continue;
+      const partner = sourceNotes.find((other) =>
+        other.lane === note.lane && other.slot === 1 &&
+        Math.abs(other.timeMs - note.timeMs) <= DUAL_SYNC_WINDOW_MS
+      );
+      if (partner) {
+        note.hasSameLanePartner = true;
+        note.sameLanePairTimeMs = partner.timeMs;
+        partner.hasSameLanePartner = true;
+        partner.sameLanePairTimeMs = note.timeMs;
+      }
+    }
 
     tapCount = 0;
     holdCount = 0;
@@ -195,6 +211,9 @@ export function createRhythmEngine({
       list.push({
         id: n.id,
         lane: n.lane,
+        slot: n.slot,
+        hasSameLanePartner: Boolean(n.hasSameLanePartner),
+        sameLanePairTimeMs: n.sameLanePairTimeMs ?? null,
         type: n.type,
         timeMs,
         durationMs: duration,

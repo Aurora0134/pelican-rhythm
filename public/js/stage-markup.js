@@ -14,7 +14,8 @@ export const STAGE_LAYOUT = Object.freeze({
   heroScale: 0.76,
   noteRadius: 27,
   holdRibbonHeight: 24,
-  trackTravelDistance: 812
+  trackTravelDistance: 812,
+  wingOffsetY: 46
 });
 
 export function createStageSvgMarkup({ wrapSvg = false } = {}) {
@@ -301,6 +302,27 @@ export function createStageSvgMarkup({ wrapSvg = false } = {}) {
           <path d="M 0 -9.5 L 2.3 -2.3 L 9.5 0 L 2.3 2.3 L 0 9.5 L -2.3 2.3 L -9.5 0 L -2.3 -2.3 Z" fill="#ffffff" />
         </g>
 
+        <linearGradient id="upperWingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#fff7dc" /><stop offset="48%" stop-color="#ffad58" /><stop offset="100%" stop-color="#e94d58" />
+        </linearGradient>
+        <linearGradient id="lowerWingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#f4ffff" /><stop offset="48%" stop-color="#7df7ed" /><stop offset="100%" stop-color="#168ca9" />
+        </linearGradient>
+        <g id="upperWingTapGlyph">
+          <path d="M0,-31 L24,-19 L15,-5 L0,20 L-15,-5 L-24,-19 Z" fill="#261329" stroke="#180d23" stroke-width="4" stroke-linejoin="round"/>
+          <path d="M0,-26 L19,-16 L9,-6 L0,14 L-9,-6 L-19,-16 Z" fill="url(#upperWingGrad)" stroke="#fff3d9" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M-17,-14 Q-7,-12 0,-3 Q7,-12 17,-14 L8,-2 L0,11 L-8,-2 Z" fill="#fff6dd" opacity="0.92"/>
+          <path d="M0,8 L4,16 L0,24 L-4,16 Z" fill="#fffdf4" stroke="#f06b57" stroke-width="1.4"/>
+          <circle cx="0" cy="-2" r="5.2" fill="#fff" stroke="#fff" stroke-width="1"/>
+        </g>
+        <g id="lowerWingTapGlyph">
+          <path d="M0,31 L24,19 L15,5 L0,-20 L-15,5 L-24,19 Z" fill="#091a2c" stroke="#061321" stroke-width="4" stroke-linejoin="round"/>
+          <path d="M0,26 L19,16 L9,6 L0,-14 L-9,6 L-19,16 Z" fill="url(#lowerWingGrad)" stroke="#e6fffd" stroke-width="2" stroke-linejoin="round"/>
+          <path d="M-17,14 Q-7,12 0,3 Q7,12 17,14 L8,2 L0,-11 L-8,2 Z" fill="#edffff" opacity="0.94"/>
+          <path d="M0,-8 L4,-16 L0,-24 L-4,-16 Z" fill="#fff" stroke="#6af0e5" stroke-width="1.4"/>
+          <circle cx="0" cy="2" r="5.2" fill="#fff" stroke="#fff" stroke-width="1"/>
+        </g>
+
         <!-- Upper Hold End-Cap Prism Anchor -->
         <g id="upperHoldTailGlyph">
           <polygon points="0,-16 14,0 0,16 -14,0" fill="#261128" opacity="0.72" />
@@ -449,6 +471,10 @@ export function createStageSvgMarkup({ wrapSvg = false } = {}) {
           <line x1="${judgeX + 28}" y1="${lowerY + 26}" x2="${viewBoxWidth}" y2="${lowerY + 26}" stroke="url(#lowerRailStrokeGrad)" stroke-width="1.2" opacity="0.58" />
           <line id="lowerTrackDash" x1="${judgeX + 34}" y1="${lowerY}" x2="${viewBoxWidth}" y2="${lowerY}" stroke="url(#lowerRailStrokeGrad)" stroke-width="2.4" stroke-dasharray="14 18" stroke-linecap="round" opacity="0.72" />
         </g>
+      </g>
+      <g id="wingGuideLayer" pointer-events="none">
+        <path id="upperWingGuidePath" d="M ${judgeX + STAGE_LAYOUT.trackTravelDistance} ${upperY - STAGE_LAYOUT.wingOffsetY} H ${judgeX + STAGE_LAYOUT.trackTravelDistance * 0.36} C ${judgeX + STAGE_LAYOUT.trackTravelDistance * 0.36 * 2 / 3} ${upperY - STAGE_LAYOUT.wingOffsetY}, ${judgeX + (STAGE_LAYOUT.trackTravelDistance * 0.36) / 3} ${upperY}, ${judgeX} ${upperY}" fill="none" stroke="#ffb27a" stroke-width="2.2" stroke-dasharray="7 9" stroke-linecap="round" opacity="0" />
+        <path id="lowerWingGuidePath" d="M ${judgeX + STAGE_LAYOUT.trackTravelDistance} ${lowerY + STAGE_LAYOUT.wingOffsetY} H ${judgeX + STAGE_LAYOUT.trackTravelDistance * 0.36} C ${judgeX + STAGE_LAYOUT.trackTravelDistance * 0.36 * 2 / 3} ${lowerY + STAGE_LAYOUT.wingOffsetY}, ${judgeX + (STAGE_LAYOUT.trackTravelDistance * 0.36) / 3} ${lowerY}, ${judgeX} ${lowerY}" fill="none" stroke="#8ff8ef" stroke-width="2.2" stroke-dasharray="7 9" stroke-linecap="round" opacity="0" />
       </g>
 
       <!-- ================= 5. HERO: PELICAN ON BICYCLE ================= -->
