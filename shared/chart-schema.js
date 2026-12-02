@@ -315,12 +315,15 @@ export function stepTimeOnTempoGrid(currentMs, deltaSteps, { bpm, offsetMs, bpmC
   const low = Math.min(minMs, maxMs);
   const high = Math.max(minMs, maxMs);
   let current = clampNumber(currentMs, low, high, low);
+  const numericSteps = Number(deltaSteps);
+  if (!Number.isFinite(numericSteps)) return Math.round(current);
   const segments = buildTempoSegments(bpm, offsetMs, bpmChanges);
   const divisions = Math.max(1, Number(division) || 4);
-  const steps = Math.trunc(Number(deltaSteps) || 0);
+  const steps = Math.trunc(numericSteps);
   const epsilon = 1e-6;
 
   for (let count = 0; count < Math.abs(steps); count++) {
+    const previous = current;
     const direction = Math.sign(steps);
     let segment = getTempoSegmentAt(segments, current);
     let segmentIndex = segments.indexOf(segment);
@@ -349,6 +352,7 @@ export function stepTimeOnTempoGrid(currentMs, deltaSteps, { bpm, offsetMs, bpmC
       current = previousInSegment;
     }
     current = clampNumber(current, low, high, current);
+    if (current === previous) break;
   }
   return Math.round(clampNumber(current, low, high, current));
 }
