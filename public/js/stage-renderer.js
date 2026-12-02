@@ -967,14 +967,18 @@ export function createPelicanStage(svgEl) {
           gNode.dualVisible = showDual;
         }
 
-        const spinDeg = isUpper
-          ? Math.sin(animClock * 3.5 + note.timeMs * 0.01) * 7
-          : ((animClock * 54 + note.timeMs * 0.05) % 360);
-        const mergeT = clamp((headX - judgeX) / mergeSpan, 0, 1);
-        const tangentAngle = Math.atan((STAGE_LAYOUT.wingOffsetY * 6 * mergeT * (1 - mergeT)) / mergeSpan) * 180 / Math.PI;
-        const tilt = note.slot === 1 ? (isUpper ? -1 : 1) * Math.min(14, tangentAngle) : 0;
-        gNode.g.setAttribute("transform", `translate(${headX.toFixed(1)}, ${noteY.toFixed(1)}) rotate(${tilt.toFixed(1)})`);
-        gNode.use.setAttribute("transform", `rotate(${spinDeg.toFixed(1)})`);
+        let rotation;
+        if (note.slot === 1) {
+          const mergeT = clamp((headX - judgeX) / mergeSpan, 0, 1);
+          const slope = STAGE_LAYOUT.wingOffsetY * 6 * mergeT * (1 - mergeT) / mergeSpan;
+          rotation = (isUpper ? 1 : -1) * Math.min(14, Math.atan(slope) * 180 / Math.PI);
+        } else {
+          rotation = isUpper
+            ? Math.sin(animClock * 3.5 + note.timeMs * 0.01) * 7
+            : ((animClock * 54 + note.timeMs * 0.05) % 360);
+        }
+        gNode.g.setAttribute("transform", `translate(${headX.toFixed(1)}, ${noteY.toFixed(1)})`);
+        gNode.use.setAttribute("transform", `rotate(${rotation.toFixed(1)})`);
 
         if (showDual) {
           if (isUpper) dualCandidatesUpper.push({ x: headX, timeMs: note.timeMs });
@@ -995,11 +999,14 @@ export function createPelicanStage(svgEl) {
 
     for (const lane of ["upper", "lower"]) {
       const entries = sameLaneCandidates[lane];
+      const usedWings = new Set();
       for (let a = 0; a < entries.length; a++) {
         const first = entries[a];
         if (first.note.slot !== 0) continue;
-        const mate = entries.find((item) => item.note.slot === 1 && Math.abs(item.note.timeMs - first.note.timeMs) <= DUAL_SYNC_WINDOW_MS);
+        const mate = entries.find((item) => item.note.slot === 1 && !usedWings.has(item) &&
+          Math.abs(item.note.timeMs - first.note.timeMs) <= DUAL_SYNC_WINDOW_MS);
         if (!mate) continue;
+        usedWings.add(mate);
         const connector = acquireSameLaneNode(sameLaneIdx++);
         if (!connector.visible) {
           connector.g.setAttribute("display", "inline");
@@ -1016,7 +1023,6 @@ export function createPelicanStage(svgEl) {
         connector.core.setAttribute("y1", first.y.toFixed(1));
         connector.core.setAttribute("x2", mate.x.toFixed(1));
         connector.core.setAttribute("y2", mate.y.toFixed(1));
-        break;
       }
     }
 
