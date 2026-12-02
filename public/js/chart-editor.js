@@ -1511,7 +1511,7 @@ export function createChartEditor(containerEl, options = {}) {
         shifted[shifted.length - 1].timeMs = maxBpmTime;
         for (let i = shifted.length - 2; i >= 0; i--) {
           if (shifted[i].timeMs >= shifted[i + 1].timeMs) {
-            shifted[i].timeMs = Math.max(0, shifted[i + 1].timeMs - 1);
+            shifted[i].timeMs = shifted[i + 1].timeMs - 1;
           }
         }
       }
@@ -2288,7 +2288,7 @@ export function createChartEditor(containerEl, options = {}) {
     }
     const bpmCheck = validateBpmChanges(draft.bpmChanges);
     if (!bpmCheck.valid) {
-      showToast(bpmCheck.errors[0] || "谱面存在未解决的校验错误，无法保存", "error");
+      showToast("保存谱面失败，请稍后重试", "error");
       return false;
     }
 
@@ -2377,7 +2377,7 @@ export function createChartEditor(containerEl, options = {}) {
       }
       const bpmCheck = validateBpmChanges(rawChart.bpmChanges);
       if (!bpmCheck.valid) {
-        throw new Error(bpmCheck.errors[0] || "变速节点校验未通过");
+        throw new Error("文件内容不符合标准谱面结构");
       }
       applyImportedChartData(rawChart, { syncId: false, markDirty: true });
       showToast(`已导入谱面（共 ${check.notes.length} 个音符）`, "success");
@@ -3765,6 +3765,8 @@ export function createChartEditor(containerEl, options = {}) {
         return;
       }
 
+      const origTimeMs = state.currentTimeMs;
+      const origViewStartMs = state.viewStartMs;
       state.autoFollow = false;
       const clampedX = clampNumber(pt.x, LANE_GUTTER_WIDTH, state.mainWidth, LANE_GUTTER_WIDTH);
       seekTo(xToTime(clampedX), { preserveView: true });
@@ -3772,7 +3774,9 @@ export function createChartEditor(containerEl, options = {}) {
         type: "scrub",
         pointerId: event.pointerId,
         pointerX: pt.x,
-        pointerY: pt.y
+        pointerY: pt.y,
+        origTimeMs,
+        origViewStartMs
       };
       updateCanvasCursor(state.hover);
       return;
@@ -4105,6 +4109,13 @@ export function createChartEditor(containerEl, options = {}) {
       inter.preSnapshot
     ) {
       restoreSnapshot(inter.preSnapshot);
+    } else if (inter.type === "scrub") {
+      if (Number.isFinite(inter.origViewStartMs)) {
+        state.viewStartMs = clampViewStart(inter.origViewStartMs);
+      }
+      if (Number.isFinite(inter.origTimeMs)) {
+        seekTo(inter.origTimeMs, { preserveView: true });
+      }
     } else if (inter.type === "marquee" && inter.baseSelection) {
       state.selectedIds = new Set(inter.baseSelection);
       syncNoteInspector();
