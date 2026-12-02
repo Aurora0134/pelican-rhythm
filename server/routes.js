@@ -215,7 +215,7 @@ async function api(req, res, storage, segments, query) {
 
   if (resource === "health" && !id) {
     if (method !== "GET") throw methodNotAllowed("GET");
-    return send({ ok: true, version: "1.0.0", ...(await storage.counts()) });
+    return send({ ok: true, version: "1.1.0", ...(await storage.counts()) });
   }
   if (resource === "songs" && !operation) {
     if (!id) {

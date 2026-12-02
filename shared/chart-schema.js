@@ -1,6 +1,9 @@
 // 共享契约、校验与评级计算模块（Node.js 后端与浏览器前端共用）
 
 export const CHART_VERSION = 1;
+export const MAX_BPM_CHANGES = 256;
+export const MIN_BPM = 30;
+export const MAX_BPM = 320;
 export const VALID_LANES = Object.freeze(["upper", "lower"]);
 export const VALID_NOTE_TYPES = Object.freeze(["tap", "hold"]);
 export const VALID_DIFFICULTIES = Object.freeze(["easy", "normal", "hard", "master", "custom"]);
@@ -82,6 +85,45 @@ export function normalizeNote(raw, index = 0) {
         : Math.round(durationMs)
       : NaN
   };
+}
+
+export function validateBpmChanges(rawChanges) {
+  if (rawChanges === undefined || rawChanges === null) {
+    return { valid: true, errors: [], bpmChanges: [] };
+  }
+  if (!Array.isArray(rawChanges)) {
+    return { valid: false, errors: ["变速节点列表必须为数组"], bpmChanges: [] };
+  }
+  if (rawChanges.length > MAX_BPM_CHANGES) {
+    return { valid: false, errors: ["单张谱面变速节点数量不能超过 256 个"], bpmChanges: [] };
+  }
+
+  const errors = [];
+  const normalized = [];
+  rawChanges.forEach((raw, index) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      errors.push(`第 ${index + 1} 个变速节点必须为对象`);
+      return;
+    }
+    const time = parseStrictFiniteNumber(raw.timeMs);
+    const bpm = parseStrictFiniteNumber(raw.bpm);
+    if (!Number.isFinite(time) || time < 0 || time > 3600000) {
+      errors.push(`第 ${index + 1} 个变速节点时间无效（需在 0 至 3600000 毫秒之间）`);
+      return;
+    }
+    if (!Number.isFinite(bpm) || bpm < MIN_BPM || bpm > MAX_BPM) {
+      errors.push(`第 ${index + 1} 个变速节点 BPM 无效（需在 ${MIN_BPM} 至 ${MAX_BPM} 之间）`);
+      return;
+    }
+    normalized.push({ timeMs: Math.round(time), bpm: Number(bpm.toFixed(2)) });
+  });
+  normalized.sort((a, b) => a.timeMs - b.timeMs);
+  for (let i = 1; i < normalized.length; i++) {
+    if (normalized[i].timeMs === normalized[i - 1].timeMs) {
+      errors.push(`在 ${normalized[i].timeMs}ms 处存在重复的变速节点`);
+    }
+  }
+  return { valid: errors.length === 0, errors, bpmChanges: normalized };
 }
 
 export function validateNotes(rawNotes) {
@@ -184,6 +226,10 @@ export function validateChartPayload(payload, { requireSongId = true } = {}) {
   if (!noteResult.valid) {
     errors.push(...noteResult.errors);
   }
+  const bpmResult = validateBpmChanges(payload.bpmChanges);
+  if (!bpmResult.valid) {
+    errors.push(...bpmResult.errors);
+  }
 
   if (errors.length > 0) {
     return { valid: false, errors, chart: null };
@@ -202,9 +248,131 @@ export function validateChartPayload(payload, { requireSongId = true } = {}) {
       offsetMs,
       noteSpeed,
       version: CHART_VERSION,
-      notes: noteResult.notes
+      notes: noteResult.notes,
+      bpmChanges: bpmResult.bpmChanges
     }
   };
+}
+
+export function buildTempoSegments(baseBpm, offsetMs, bpmChanges) {
+  const base = clampNumber(baseBpm, MIN_BPM, MAX_BPM, 120);
+  const offset = Math.round(clampNumber(offsetMs, -10000, 10000, 0));
+  const changes = [];
+  for (const change of Array.isArray(bpmChanges) ? bpmChanges : []) {
+    const timeMs = parseStrictFiniteNumber(change?.timeMs);
+    const bpm = parseStrictFiniteNumber(change?.bpm);
+    if (!Number.isFinite(timeMs) || !Number.isFinite(bpm) || bpm < MIN_BPM || bpm > MAX_BPM) continue;
+    changes.push({ timeMs, bpm: Number(bpm.toFixed(2)) });
+  }
+  changes.sort((a, b) => a.timeMs - b.timeMs);
+  const unique = [];
+  for (const change of changes) {
+    if (unique.length && unique.at(-1).timeMs === change.timeMs) unique[unique.length - 1] = change;
+    else unique.push(change);
+  }
+  const segments = [{
+    startMs: -Infinity, endMs: unique[0]?.timeMs ?? Infinity, anchorMs: offset,
+    bpm: base, beatMs: 60000 / base, isBase: true, changeIndex: -1, changeTimeMs: null
+  }];
+  unique.forEach((change, index) => segments.push({
+    startMs: change.timeMs, endMs: unique[index + 1]?.timeMs ?? Infinity,
+    anchorMs: change.timeMs, bpm: change.bpm, beatMs: 60000 / change.bpm,
+    isBase: false, changeIndex: index, changeTimeMs: change.timeMs
+  }));
+  return segments;
+}
+
+export function getTempoSegmentAt(segments, timeMs) {
+  if (!Array.isArray(segments) || !segments.length) return undefined;
+  return segments.find(segment => timeMs >= segment.startMs && timeMs < segment.endMs) ?? segments.at(-1);
+}
+
+function gridCandidates(segment, rawMs, division, minMs, maxMs) {
+  const step = segment.beatMs / division;
+  const index = (rawMs - segment.anchorMs) / step;
+  const candidates = [Math.floor(index), Math.ceil(index)].map(n => segment.anchorMs + n * step);
+  if (Number.isFinite(segment.startMs)) candidates.push(segment.startMs);
+  if (Number.isFinite(segment.endMs)) candidates.push(segment.endMs);
+  return candidates.filter(value => value >= segment.startMs && value <= segment.endMs && value >= minMs && value <= maxMs);
+}
+
+export function snapTimeToTempoGrid(rawMs, { bpm, offsetMs, bpmChanges, division = 4, minMs = 0, maxMs = 3600000 } = {}) {
+  const low = Math.min(minMs, maxMs);
+  const high = Math.max(minMs, maxMs);
+  const clamped = clampNumber(rawMs, low, high, low);
+  const segments = buildTempoSegments(bpm, offsetMs, bpmChanges);
+  const segment = getTempoSegmentAt(segments, clamped);
+  const candidates = gridCandidates(segment, clamped, Math.max(1, Number(division) || 4), low, high);
+  if (Number.isFinite(segment.startMs)) candidates.push(segment.startMs);
+  const nearest = candidates.sort((a, b) => {
+    const distance = Math.abs(a - clamped) - Math.abs(b - clamped);
+    return Math.abs(distance) <= 1e-9 ? b - a : distance;
+  })[0] ?? clamped;
+  return Math.round(clampNumber(nearest, low, high, clamped));
+}
+
+export function stepTimeOnTempoGrid(currentMs, deltaSteps, { bpm, offsetMs, bpmChanges, division = 4, minMs = 0, maxMs = 3600000 } = {}) {
+  const low = Math.min(minMs, maxMs);
+  const high = Math.max(minMs, maxMs);
+  let current = clampNumber(currentMs, low, high, low);
+  const numericSteps = Number(deltaSteps);
+  if (!Number.isFinite(numericSteps)) return Math.round(current);
+  const segments = buildTempoSegments(bpm, offsetMs, bpmChanges);
+  const divisions = Math.max(1, Number(division) || 4);
+  const steps = Math.trunc(numericSteps);
+  const epsilon = 1e-6;
+
+  for (let count = 0; count < Math.abs(steps); count++) {
+    const previous = current;
+    const direction = Math.sign(steps);
+    let segment = getTempoSegmentAt(segments, current);
+    let segmentIndex = segments.indexOf(segment);
+    if (direction < 0 && current <= segment.startMs + epsilon && segmentIndex > 0) {
+      segment = segments[--segmentIndex];
+    }
+    const gridStep = segment.beatMs / divisions;
+    if (direction > 0) {
+      if (Number.isFinite(segment.endMs) && current >= segment.endMs - epsilon) {
+        current = segment.endMs;
+        continue;
+      }
+      const gridIndex = Math.floor((current - segment.anchorMs + epsilon) / gridStep) + 1;
+      const nextInSegment = segment.anchorMs + gridIndex * gridStep;
+      if (Number.isFinite(segment.endMs) && nextInSegment >= segment.endMs - epsilon) {
+        current = segment.endMs;
+      } else {
+        current = nextInSegment;
+      }
+    } else {
+      const gridIndex = Math.ceil((current - segment.anchorMs - epsilon) / gridStep) - 1;
+      let previousInSegment = segment.anchorMs + gridIndex * gridStep;
+      if (Number.isFinite(segment.startMs) && previousInSegment < segment.startMs) {
+        previousInSegment = segment.startMs;
+      }
+      current = previousInSegment;
+    }
+    current = clampNumber(current, low, high, current);
+    if (current === previous) break;
+  }
+  return Math.round(clampNumber(current, low, high, current));
+}
+
+export function collectTempoBeatsInRange(segments, fromMs, toMs) {
+  if (!Array.isArray(segments) || toMs <= fromMs) return [];
+  const beats = [];
+  segments.forEach((segment, segmentIndex) => {
+    const step = segment.beatMs;
+    const first = Math.floor((fromMs - segment.anchorMs) / step) + 1;
+    const lastTime = Math.min(toMs, segment.endMs);
+    const last = Math.floor((lastTime - segment.anchorMs) / step + 1e-10);
+    for (let beatInSegment = Math.max(0, first); beatInSegment <= last; beatInSegment++) {
+      const timeMs = segment.anchorMs + beatInSegment * step;
+      if (timeMs > fromMs && timeMs <= toMs && timeMs >= segment.startMs && timeMs < segment.endMs) {
+        beats.push({ timeMs, isAccent: beatInSegment % 4 === 0, bpm: segment.bpm, beatInSegment, segmentIndex });
+      }
+    }
+  });
+  return beats.sort((a, b) => a.timeMs - b.timeMs);
 }
 
 export function computeDualPairs(notes) {

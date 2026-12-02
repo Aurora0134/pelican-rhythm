@@ -1,6 +1,6 @@
 {
   "name": "pelican-rhythm",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "晚风节拍 · 鹈鹕号 — 基于落日海岸矢量舞台的双轨侧落式音游与内嵌制谱工作室",
   "type": "module",
   "main": "electron/main.js",
