@@ -1,7 +1,9 @@
-import { app, BrowserWindow, dialog, Menu, session, shell } from "electron";
+import electron from "electron";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startServer } from "../server/index.js";
+
+const { app, BrowserWindow, dialog, Menu, session, shell } = electron;
 
 const title = "晚风节拍 · 鹈鹕号";
 const dirname = path.dirname(fileURLToPath(import.meta.url));
