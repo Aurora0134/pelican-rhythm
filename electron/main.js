@@ -1,7 +1,7 @@
 import electron from "electron";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { startServer } from "../server/index.js";
+import { startDesktopServer } from "./desktop-server.js";
 
 const { app, BrowserWindow, dialog, Menu, session, shell } = electron;
 
@@ -131,9 +131,9 @@ async function launch() {
   if (app.isPackaged && dataDir.slice(path.parse(dataDir).root.length).split(path.sep).some(part => /\.asar$/i.test(part))) {
     throw new Error("曲库目录不可位于应用资源包内。");
   }
-  serverStarting = startServer({
+  serverStarting = startDesktopServer({
     host: "127.0.0.1",
-    port: 0,
+    portFile: path.join(app.getPath("userData"), "studio.port"),
     dataDir,
     publicDir: path.join(root, "public"),
     sharedDir: path.join(root, "shared")
