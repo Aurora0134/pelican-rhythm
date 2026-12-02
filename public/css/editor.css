@@ -1084,10 +1084,6 @@
   line-height: 1;
 }
 
-.pe-complete-dual-btn {
-  margin-top: 6px;
-}
-
 .pe-empty-note {
   font-size: 12px;
   color: var(--pe-text-muted);
