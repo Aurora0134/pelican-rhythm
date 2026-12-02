@@ -214,13 +214,27 @@ export function createStageSvgMarkup({ wrapSvg = false } = {}) {
           <stop offset="100%" stop-color="#d8fffb" stop-opacity="0.95" />
         </linearGradient>
 
-        <!-- Dual Chord Star-String Gradient -->
+        <!-- Dual Chord Star-String & Golden Crown Gradients -->
         <linearGradient id="dualChordGrad" x1="0%" y1="0%" x2="0%" y2="100%">
           <stop offset="0%" stop-color="#fff4c4" />
           <stop offset="28%" stop-color="#ffbe55" />
           <stop offset="50%" stop-color="#ffffff" />
           <stop offset="72%" stop-color="#ffd56b" />
           <stop offset="100%" stop-color="#d9fff9" />
+        </linearGradient>
+
+        <linearGradient id="dualBeamGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#ffad5c" />
+          <stop offset="22%" stop-color="#ffe78a" />
+          <stop offset="50%" stop-color="#ffffff" />
+          <stop offset="78%" stop-color="#ffe78a" />
+          <stop offset="100%" stop-color="#5ff5ea" />
+        </linearGradient>
+
+        <linearGradient id="dualGoldCrownGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#fffbe0" />
+          <stop offset="45%" stop-color="#ffd764" />
+          <stop offset="100%" stop-color="#ff993b" />
         </linearGradient>
 
         <!-- Speed Halo & Strike Swoosh Gradients -->
@@ -332,6 +346,48 @@ export function createStageSvgMarkup({ wrapSvg = false } = {}) {
           <circle cx="0" cy="0" r="15.5" fill="#09192b" opacity="0.74" />
           <circle cx="0" cy="0" r="12.5" fill="url(#lowerDiscOuterGrad)" stroke="#e0fffb" stroke-width="2.2" />
           <circle cx="0" cy="0" r="5.5" fill="#ebfffd" />
+        </g>
+
+        <!-- Dual Chord Upper Emblem: Coral Prism + Golden Crown Ring + Downward Resonance Spike -->
+        <g id="upperDualPrismGlyph">
+          <!-- Deep twilight contrast halo -->
+          <circle cx="0" cy="0" r="35" fill="#1d0e29" opacity="0.78" />
+          <!-- Downward resonance chevron pointing to paired lower note -->
+          <polygon points="-10,27 10,27 0,41" fill="#1d0e29" opacity="0.86" />
+          <polygon points="-7.5,27 7.5,27 0,38" fill="url(#dualGoldCrownGrad)" stroke="#fffdf0" stroke-width="1.3" stroke-linejoin="round" />
+          <!-- Double golden crown rim -->
+          <polygon points="0,-32.5 23,-23 32.5,0 23,23 0,32.5 -23,23 -32.5,0 -23,-23" fill="none" stroke="url(#dualGoldCrownGrad)" stroke-width="3.2" stroke-linejoin="round" />
+          <!-- Main coral octagonal prism body -->
+          <polygon points="0,-26.5 18.7,-18.7 26.5,0 18.7,18.7 0,26.5 -18.7,18.7 -26.5,0 -18.7,-18.7" fill="url(#upperPrismOuterGrad)" stroke="#fff7dc" stroke-width="2.4" stroke-linejoin="round" />
+          <!-- Golden faceted bevel -->
+          <polygon points="0,-20 14.2,-14.2 20,0 14.2,14.2 0,20 -14.2,14.2 -20,0 -14.2,-14.2" fill="none" stroke="#ffe794" stroke-width="1.6" opacity="0.92" />
+          <!-- Radiant gold-white diamond core -->
+          <polygon points="0,-15.5 13.5,0 0,15.5 -13.5,0" fill="url(#upperPrismCoreGrad)" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round" />
+          <path d="M 0 -10.5 L 2.6 -2.6 L 10.5 0 L 2.6 2.6 L 0 10.5 L -2.6 2.6 L -10.5 0 L -2.6 -2.6 Z" fill="#ffffff" />
+        </g>
+
+        <!-- Dual Chord Lower Emblem: Sea-Cyan Crystal Disc + Golden Crown Ring + Upward Resonance Spike -->
+        <g id="lowerDualDiscGlyph">
+          <!-- Deep marine contrast halo -->
+          <circle cx="0" cy="0" r="35" fill="#081729" opacity="0.8" />
+          <!-- Upward resonance chevron pointing to paired upper note -->
+          <polygon points="-10,-27 10,-27 0,-41" fill="#081729" opacity="0.86" />
+          <polygon points="-7.5,-27 7.5,-27 0,-38" fill="url(#dualGoldCrownGrad)" stroke="#fffdf0" stroke-width="1.3" stroke-linejoin="round" />
+          <!-- Outer luminous golden crown ring -->
+          <circle cx="0" cy="0" r="32" fill="none" stroke="url(#dualGoldCrownGrad)" stroke-width="3.2" />
+          <!-- Main crystal disc body -->
+          <circle cx="0" cy="0" r="25.5" fill="url(#lowerDiscOuterGrad)" stroke="#fff8dc" stroke-width="2.4" />
+          <!-- Golden precision arcs -->
+          <path d="M -17.5 -8.5 A 19.6 19.6 0 0 1 17.5 -8.5" fill="none" stroke="#fff4c4" stroke-width="2.1" stroke-linecap="round" opacity="0.92" />
+          <path d="M 17.5 8.5 A 19.6 19.6 0 0 1 -17.5 8.5" fill="none" stroke="#ffe58a" stroke-width="1.9" stroke-linecap="round" opacity="0.88" />
+          <!-- Cardinal gold-white ticks -->
+          <line x1="-22" y1="0" x2="-15.5" y2="0" stroke="#fff7d6" stroke-width="2.1" stroke-linecap="round" />
+          <line x1="15.5" y1="0" x2="22" y2="0" stroke="#fff7d6" stroke-width="2.1" stroke-linecap="round" />
+          <line x1="0" y1="-22" x2="0" y2="-15.5" stroke="#fff7d6" stroke-width="2.1" stroke-linecap="round" />
+          <line x1="0" y1="15.5" x2="0" y2="22" stroke="#fff7d6" stroke-width="2.1" stroke-linecap="round" />
+          <!-- Radiant cyan-white core with star glint -->
+          <circle cx="0" cy="0" r="12" fill="url(#lowerDiscCoreGrad)" stroke="#ffffff" stroke-width="1.6" />
+          <path d="M 0 -7.5 L 2 -2 L 7.5 0 L 2 2 L 0 7.5 L -2 2 L -7.5 0 L -2 -2 Z" fill="#ffffff" />
         </g>
       </defs>
 

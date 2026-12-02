@@ -169,13 +169,14 @@ export function createRhythmEngine({
       }))
       .sort((a, b) => a.timeMs - b.timeMs);
 
-    const { dualIds } = computeDualPairs(sourceNotes);
+    const { dualIds, pairs } = computeDualPairs(sourceNotes);
 
     tapCount = 0;
     holdCount = 0;
     expectedTotalJudgements = 0;
 
     const list = [];
+    const byId = new Map();
     for (let i = 0; i < sourceNotes.length; i++) {
       const n = sourceNotes[i];
       const timeMs = n.timeMs;
@@ -192,7 +193,7 @@ export function createRhythmEngine({
         }
       }
 
-      list.push({
+      const runtimeNote = {
         id: n.id,
         lane: n.lane,
         type: n.type,
@@ -200,15 +201,68 @@ export function createRhythmEngine({
         durationMs: duration,
         endTimeMs: timeMs + duration,
         isDual: dualIds.has(n.id),
+        dualPair: null,
         state: skipped ? "skipped" : "pending", // "skipped" | "pending" | "holding" | "hit" | "missed"
         headJudged: skipped,
         tailJudged: skipped || n.type !== "hold",
         holdInputId: null,
         nextHoldTickMs: timeMs + HOLD_TICK_INTERVAL_MS
-      });
+      };
+      list.push(runtimeNote);
+      byId.set(runtimeNote.id, runtimeNote);
+    }
+
+    // Bind strict 1-to-1 dual pair resonance trackers for active (non-skipped) pairs
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i];
+      const up = byId.get(pair.upper.id);
+      const lo = byId.get(pair.lower.id);
+      if (!up || !lo || up.state === "skipped" || lo.state === "skipped") continue;
+      if (up.dualPair || lo.dualPair) continue;
+      const tracker = {
+        upperHit: false,
+        lowerHit: false,
+        upperJudgement: null,
+        lowerJudgement: null,
+        resonanceFired: false
+      };
+      up.dualPair = tracker;
+      lo.dualPair = tracker;
     }
 
     return list;
+  }
+
+  function worstHitJudgement(a, b) {
+    const rank = { perfect: 3, great: 2, good: 1, miss: 0 };
+    const ra = rank[a] ?? 0;
+    const rb = rank[b] ?? 0;
+    return ra <= rb ? a : b;
+  }
+
+  function maybeFireDualResonance(note, judgement) {
+    const pair = note?.dualPair;
+    if (!pair || pair.resonanceFired) return;
+    if (judgement === "miss") return;
+
+    if (note.lane === "upper") {
+      pair.upperHit = true;
+      pair.upperJudgement = judgement;
+    } else {
+      pair.lowerHit = true;
+      pair.lowerJudgement = judgement;
+    }
+
+    if (pair.upperHit && pair.lowerHit) {
+      pair.resonanceFired = true;
+      const combined = worstHitJudgement(pair.upperJudgement, pair.lowerJudgement);
+      if (stage && typeof stage.triggerDualResonance === "function") {
+        stage.triggerDualResonance(combined);
+      }
+      if (soundFx && typeof soundFx.playDualResonance === "function") {
+        soundFx.playDualResonance(combined);
+      }
+    }
   }
 
   function recomputeDerivedStats() {
@@ -224,7 +278,10 @@ export function createRhythmEngine({
       offsetCount > 0 ? Number((offsetSumMs / offsetCount).toFixed(1)) : 0;
   }
 
-  function recordJudgement(judgement, { lane, deltaMs = null, isDual = false, isHoldTail = false, silent = false } = {}) {
+  function recordJudgement(
+    judgement,
+    { lane, deltaMs = null, isDual = false, isHoldTail = false, silent = false, deferDualResonance = false } = {}
+  ) {
     if (judgement === "perfect") {
       stats.perfect += 1;
       stats.combo += 1;
@@ -258,11 +315,12 @@ export function createRhythmEngine({
           isDual,
           combo: stats.combo,
           deltaMs: Number.isFinite(deltaMs) ? deltaMs : 0,
-          isHoldTail
+          isHoldTail,
+          deferDualResonance
         });
       }
       if (soundFx && typeof soundFx.playHit === "function") {
-        soundFx.playHit(lane, judgement, isDual);
+        soundFx.playHit(lane, judgement, isDual && !deferDualResonance);
       }
     }
   }
@@ -452,14 +510,20 @@ export function createRhythmEngine({
     const absDelta = Math.abs(candidateDelta);
     const judgement = classifyTapDelta(absDelta);
 
+    const hasPairedDual = Boolean(candidate.dualPair);
+
     if (candidate.type === "tap") {
       candidate.headJudged = true;
       candidate.state = judgement === "miss" ? "missed" : "hit";
       recordJudgement(judgement, {
         lane,
         deltaMs: candidateDelta,
-        isDual: candidate.isDual
+        isDual: candidate.isDual,
+        deferDualResonance: hasPairedDual
       });
+      if (hasPairedDual && judgement !== "miss") {
+        maybeFireDualResonance(candidate, judgement);
+      }
     } else {
       // Hold note head hit
       candidate.headJudged = true;
@@ -467,7 +531,12 @@ export function createRhythmEngine({
         // Head miss also forfeits the hold tail -> 2 misses total (matches backend contract)
         candidate.tailJudged = true;
         candidate.state = "missed";
-        recordJudgement("miss", { lane, deltaMs: candidateDelta, isDual: candidate.isDual });
+        recordJudgement("miss", {
+          lane,
+          deltaMs: candidateDelta,
+          isDual: candidate.isDual,
+          deferDualResonance: hasPairedDual
+        });
         recordJudgement("miss", { lane, isDual: false, isHoldTail: true, silent: true });
       } else {
         candidate.state = "holding";
@@ -476,8 +545,12 @@ export function createRhythmEngine({
         recordJudgement(judgement, {
           lane,
           deltaMs: candidateDelta,
-          isDual: candidate.isDual
+          isDual: candidate.isDual,
+          deferDualResonance: hasPairedDual
         });
+        if (hasPairedDual) {
+          maybeFireDualResonance(candidate, judgement);
+        }
       }
     }
 
