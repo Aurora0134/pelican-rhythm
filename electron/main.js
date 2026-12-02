@@ -107,11 +107,10 @@ function configureDownloads(origin) {
     }
 
     if (!mainWindow || contents !== mainWindow.webContents) return;
-    const filename = path.basename(item.getFilename());
     const isChartExport = url.protocol === "http:" && /^\/api\/charts\/[^/]+\/export$/.test(url.pathname);
-    const isChartBlob = url.protocol === "blob:" && path.extname(filename).toLowerCase() === ".json";
-    if (!isChartExport && !isChartBlob) return;
+    if (!isChartExport) return;
 
+    const filename = path.basename(item.getFilename());
     item.setSaveDialogOptions({
       title: "保存谱面",
       defaultPath: path.join(app.getPath("downloads"), filename),
