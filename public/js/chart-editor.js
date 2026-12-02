@@ -1188,7 +1188,7 @@ export function createChartEditor(containerEl, options = {}) {
     sortNotesInPlace(state.chart.notes);
     state.totalDurationMs = computeTotalDurationMs();
 
-    const dualResult = computeDualPairs(state.chart.notes);
+    const dualResult = computeDualPairs(state.chart.notes.filter((n) => (n.slot ?? 0) === 0));
     state.dualIds = dualResult.dualIds;
     state.dualPairs = dualResult.pairs;
 
@@ -4246,8 +4246,12 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function isRecentPrimaryNote(lane, timeMs) {
-    return state.chart.notes.some((note) => note.lane === lane && (note.slot ?? 0) === 0 &&
-      Math.abs(note.timeMs - timeMs) < MIN_SAME_LANE_GAP_MS);
+    return state.chart.notes.some((note) => {
+      if (note.lane !== lane || (note.slot ?? 0) !== 0) return false;
+      const noteEndMs = note.timeMs + (note.type === "hold" ? note.durationMs : 0);
+      return timeMs >= note.timeMs - MIN_SAME_LANE_GAP_MS &&
+        timeMs <= noteEndMs + MIN_SAME_LANE_GAP_MS;
+    });
   }
 
   function setRecordMode(enabled) {
