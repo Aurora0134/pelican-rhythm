@@ -3,9 +3,42 @@
   "version": "1.0.0",
   "description": "晚风节拍 · 鹈鹕号 — 基于落日海岸矢量舞台的双轨侧落式音游与内嵌制谱工作室",
   "type": "module",
+  "main": "electron/main.js",
   "scripts": {
     "start": "node server/index.js",
-    "dev": "node --watch server/index.js"
+    "dev": "node --watch server/index.js",
+    "desktop": "electron .",
+    "build:win": "electron-builder --win portable",
+    "pack:win": "electron-builder --win --dir"
+  },
+  "devDependencies": {
+    "electron": "^40.10.2",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "io.pelicanrhythm.studio",
+    "productName": "Pelican Rhythm",
+    "artifactName": "Pelican-Rhythm-${version}-win-portable.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "electron/build"
+    },
+    "files": [
+      "electron/**/*",
+      "server/**/*",
+      "shared/**/*",
+      "public/**/*",
+      "package.json",
+      "LICENSE",
+      "!data/**/*",
+      "!dist/**/*",
+      "!**/*.map"
+    ],
+    "win": {
+      "target": ["portable"],
+      "icon": "electron/build/icon.ico"
+    },
+    "asar": true
   },
   "engines": {
     "node": ">=20.0.0"
