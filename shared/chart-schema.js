@@ -254,7 +254,7 @@ export function validateChartPayload(payload, { requireSongId = true } = {}) {
   };
 }
 
-export function buildTempoSegments(baseBpm, offsetMs, bpmChanges, endTimeMs = 3600000) {
+export function buildTempoSegments(baseBpm, offsetMs, bpmChanges) {
   const base = clampNumber(baseBpm, MIN_BPM, MAX_BPM, 120);
   const offset = Math.round(clampNumber(offsetMs, -10000, 10000, 0));
   const changes = [];
@@ -304,18 +304,53 @@ export function snapTimeToTempoGrid(rawMs, { bpm, offsetMs, bpmChanges, division
   const segment = getTempoSegmentAt(segments, clamped);
   const candidates = gridCandidates(segment, clamped, Math.max(1, Number(division) || 4), low, high);
   if (Number.isFinite(segment.startMs)) candidates.push(segment.startMs);
-  const nearest = candidates.sort((a, b) => Math.abs(a - clamped) - Math.abs(b - clamped))[0] ?? clamped;
+  const nearest = candidates.sort((a, b) => {
+    const distance = Math.abs(a - clamped) - Math.abs(b - clamped);
+    return Math.abs(distance) <= 1e-9 ? b - a : distance;
+  })[0] ?? clamped;
   return Math.round(clampNumber(nearest, low, high, clamped));
 }
 
 export function stepTimeOnTempoGrid(currentMs, deltaSteps, { bpm, offsetMs, bpmChanges, division = 4, minMs = 0, maxMs = 3600000 } = {}) {
   const low = Math.min(minMs, maxMs);
   const high = Math.max(minMs, maxMs);
-  const current = clampNumber(currentMs, low, high, low);
+  let current = clampNumber(currentMs, low, high, low);
   const segments = buildTempoSegments(bpm, offsetMs, bpmChanges);
-  const segment = getTempoSegmentAt(segments, current);
-  const step = segment.beatMs / Math.max(1, Number(division) || 4);
-  return Math.round(clampNumber(current + (Number(deltaSteps) || 0) * step, low, high, current));
+  const divisions = Math.max(1, Number(division) || 4);
+  const steps = Math.trunc(Number(deltaSteps) || 0);
+  const epsilon = 1e-6;
+
+  for (let count = 0; count < Math.abs(steps); count++) {
+    const direction = Math.sign(steps);
+    let segment = getTempoSegmentAt(segments, current);
+    let segmentIndex = segments.indexOf(segment);
+    if (direction < 0 && current <= segment.startMs + epsilon && segmentIndex > 0) {
+      segment = segments[--segmentIndex];
+    }
+    const gridStep = segment.beatMs / divisions;
+    if (direction > 0) {
+      if (Number.isFinite(segment.endMs) && current >= segment.endMs - epsilon) {
+        current = segment.endMs;
+        continue;
+      }
+      const gridIndex = Math.floor((current - segment.anchorMs + epsilon) / gridStep) + 1;
+      const nextInSegment = segment.anchorMs + gridIndex * gridStep;
+      if (Number.isFinite(segment.endMs) && nextInSegment >= segment.endMs - epsilon) {
+        current = segment.endMs;
+      } else {
+        current = nextInSegment;
+      }
+    } else {
+      const gridIndex = Math.ceil((current - segment.anchorMs - epsilon) / gridStep) - 1;
+      let previousInSegment = segment.anchorMs + gridIndex * gridStep;
+      if (Number.isFinite(segment.startMs) && previousInSegment < segment.startMs) {
+        previousInSegment = segment.startMs;
+      }
+      current = previousInSegment;
+    }
+    current = clampNumber(current, low, high, current);
+  }
+  return Math.round(clampNumber(current, low, high, current));
 }
 
 export function collectTempoBeatsInRange(segments, fromMs, toMs) {
