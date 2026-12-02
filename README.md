@@ -11,10 +11,31 @@
 
 ## 快速启动
 
-环境要求：Node.js >= 20（零外部依赖，开箱即用）。
+环境要求：Node.js >= 20。Web 版无需安装依赖。
 
 ```bash
 npm start
 ```
 
-默认访问地址：`http://127.0.0.1:3456`（可通过环境变量 `PORT` 与 `PELICAN_DATA_DIR` 自定义端口与数据存储目录）。
+默认访问地址：`http://127.0.0.1:3456`（可通过环境变量 `PORT` 与 `PELICAN_DATA_DIR` 自定义端口与数据存储目录）。开发时可用 `npm run dev` 自动重启 Web 服务。
+
+## Windows 桌面版
+
+从源码启动桌面版时，先安装开发依赖，再启动应用：
+
+```bash
+npm install
+npm run desktop
+```
+
+桌面版使用本机回环地址和自动分配的端口，在应用窗口中打开游戏与制谱工作室。按 `F11` 切换全屏，从源码启动时可按 `Ctrl+Shift+I` 打开开发者工具。导出谱面时，可在系统保存对话框中选择 `.json` 文件的保存位置。
+
+桌面版的曲库、上传音频、谱面和成绩默认保存在应用用户数据目录的 `studio-data` 子目录中。若需指定其他可写目录或复用现有曲库，可在启动前设置 `PELICAN_DATA_DIR`。
+
+在 Windows 上安装开发依赖后运行以下命令：
+
+```bash
+npm run build:win
+```
+
+便携版生成在 `dist/` 下，文件名为 `Pelican-Rhythm-<版本>-win-portable.exe`。双击即可启动，无需另行安装 Node.js。`npm run pack:win` 会在 `dist/` 下生成用于检查的解包目录。若需重新生成 Windows 图标，可运行 `node electron/build/generate-icon.js`。

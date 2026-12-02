@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { lstat, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { MultipartError, audioMimeForFilename, parseAudioUpload } from "./multipart.js";
-import { StorageError } from "./storage.js";
+import { projectRoot, StorageError } from "./storage.js";
 
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
@@ -87,13 +87,28 @@ function isInside(root, file) {
   return relative !== "" && !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
 }
 
-async function getFile(root, segments) {
+async function getFile(root, segments, { bundled = false } = {}) {
+  const resolvedRoot = path.resolve(root);
+  const resolvedTarget = path.resolve(resolvedRoot, ...segments);
+  if (!isInside(resolvedRoot, resolvedTarget)) throw notFound();
   try {
-    const realRoot = await realpath(root);
-    const target = path.resolve(realRoot, ...segments);
-    if (!isInside(realRoot, target)) throw notFound();
-    const filename = await realpath(target);
-    if (!isInside(realRoot, filename)) throw notFound();
+    let filename;
+    try {
+      const realRoot = await realpath(resolvedRoot);
+      filename = await realpath(path.join(realRoot, ...segments));
+      if (!isInside(realRoot, filename)) throw notFound();
+    } catch (error) {
+      if (!bundled || !["ENOENT", "ENOTDIR"].includes(error.code)) throw error;
+      // Some Electron versions cannot canonicalize virtual ASAR paths. Reject
+      // archive links at every level before reading via the lexical path.
+      let entry = resolvedRoot;
+      if (!(await lstat(entry)).isDirectory()) throw notFound();
+      for (const segment of segments) {
+        entry = path.join(entry, segment);
+        if ((await lstat(entry)).isSymbolicLink()) throw notFound();
+      }
+      filename = resolvedTarget;
+    }
     const info = await stat(filename);
     if (!info.isFile()) throw notFound();
     return { filename, info };
@@ -247,6 +262,13 @@ async function api(req, res, storage, segments, query) {
 }
 
 export function createRequestHandler({ storage, publicDir, sharedDir }) {
+  const archiveRoot = process.versions.electron && process.resourcesPath && path.join(process.resourcesPath, "app.asar");
+  const bundled = (root, directory) => Boolean(archiveRoot &&
+    path.relative(archiveRoot, projectRoot) === "" &&
+    path.relative(path.join(archiveRoot, directory), root) === "");
+  const publicAssets = { bundled: bundled(publicDir, "public") };
+  const sharedAssets = { bundled: bundled(sharedDir, "shared") };
+
   return async (req, res) => {
     try {
       const { segments, query } = parseTarget(req.url);
@@ -261,12 +283,12 @@ export function createRequestHandler({ storage, publicDir, sharedDir }) {
       }
       if (section === "shared") {
         if (!remaining.length || path.extname(remaining.at(-1)) !== ".js") throw notFound();
-        const file = await getFile(sharedDir, remaining);
+        const file = await getFile(sharedDir, remaining, sharedAssets);
         if (path.extname(file.filename) !== ".js") throw notFound();
         return await sendFile(req, res, file, MIME[".js"]);
       }
       const names = segments.length ? segments : ["index.html"];
-      const file = await getFile(publicDir, names);
+      const file = await getFile(publicDir, names, publicAssets);
       const extension = path.extname(names.at(-1)).toLowerCase();
       return await sendFile(req, res, file, audioMimeForFilename(names.at(-1)) ?? MIME[extension] ?? "application/octet-stream");
     } catch (error) {
