@@ -12,7 +12,7 @@
     "pack:win": "electron-builder --win --dir"
   },
   "devDependencies": {
-    "electron": "^40.10.2",
+    "electron": "40.10.2",
     "electron-builder": "^25.1.8"
   },
   "build": {
