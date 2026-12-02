@@ -321,6 +321,7 @@ export function stepTimeOnTempoGrid(currentMs, deltaSteps, { bpm, offsetMs, bpmC
   const divisions = Math.max(1, Number(division) || 4);
   const steps = Math.trunc(numericSteps);
   const epsilon = 1e-6;
+  const roundTol = 0.5 + 1e-6;
 
   for (let count = 0; count < Math.abs(steps); count++) {
     const previous = current;
@@ -331,12 +332,18 @@ export function stepTimeOnTempoGrid(currentMs, deltaSteps, { bpm, offsetMs, bpmC
       segment = segments[--segmentIndex];
     }
     const gridStep = segment.beatMs / divisions;
+    // Align rounded integer ms back to exact grid point when within 0.5ms rounding tolerance
+    const exactGridPos = segment.anchorMs + Math.round((current - segment.anchorMs) / gridStep) * gridStep;
+    const alignedCurrent = Math.abs(exactGridPos - current) <= Math.min(roundTol, gridStep * 0.25)
+      ? exactGridPos
+      : current;
+
     if (direction > 0) {
-      if (Number.isFinite(segment.endMs) && current >= segment.endMs - epsilon) {
+      if (Number.isFinite(segment.endMs) && alignedCurrent >= segment.endMs - epsilon) {
         current = segment.endMs;
         continue;
       }
-      const gridIndex = Math.floor((current - segment.anchorMs + epsilon) / gridStep) + 1;
+      const gridIndex = Math.floor((alignedCurrent - segment.anchorMs + epsilon) / gridStep) + 1;
       const nextInSegment = segment.anchorMs + gridIndex * gridStep;
       if (Number.isFinite(segment.endMs) && nextInSegment >= segment.endMs - epsilon) {
         current = segment.endMs;
@@ -344,7 +351,7 @@ export function stepTimeOnTempoGrid(currentMs, deltaSteps, { bpm, offsetMs, bpmC
         current = nextInSegment;
       }
     } else {
-      const gridIndex = Math.ceil((current - segment.anchorMs - epsilon) / gridStep) - 1;
+      const gridIndex = Math.ceil((alignedCurrent - segment.anchorMs - epsilon) / gridStep) - 1;
       let previousInSegment = segment.anchorMs + gridIndex * gridStep;
       if (Number.isFinite(segment.startMs) && previousInSegment < segment.startMs) {
         previousInSegment = segment.startMs;
