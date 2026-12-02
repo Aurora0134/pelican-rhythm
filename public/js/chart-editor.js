@@ -58,6 +58,7 @@ function deepCloneNotes(notes) {
   return notes.map((n) => ({
     id: n.id,
     lane: n.lane,
+    slot: n.slot === 1 ? 1 : 0,
     type: n.type,
     timeMs: n.timeMs,
     durationMs: n.type === "hold" ? n.durationMs : 0
@@ -78,6 +79,7 @@ function sortNotesInPlace(notes) {
   notes.sort((a, b) => {
     if (a.timeMs !== b.timeMs) return a.timeMs - b.timeMs;
     if (a.lane !== b.lane) return a.lane === "upper" ? -1 : 1;
+    if ((a.slot ?? 0) !== (b.slot ?? 0)) return (a.slot ?? 0) - (b.slot ?? 0);
     return String(a.id).localeCompare(String(b.id));
   });
   return notes;
@@ -310,14 +312,14 @@ function analyzeNoteConflicts(notes) {
   const validation = validateNotes(sorted);
   const conflictIds = new Set();
   let firstConflictTimeMs = null;
-
-  const prevByLane = { upper: null, lower: null };
+  const prevByChannel = new Map();
   for (const note of sorted) {
-    if (note.type === "hold" && note.durationMs < MIN_HOLD_DURATION_MS) {
+    if ((note.slot === 1 && note.type === "hold") || (note.type === "hold" && note.durationMs < MIN_HOLD_DURATION_MS)) {
       conflictIds.add(note.id);
       if (firstConflictTimeMs === null) firstConflictTimeMs = note.timeMs;
     }
-    const prev = prevByLane[note.lane];
+    const channel = `${note.lane}:${note.slot ?? 0}`;
+    const prev = prevByChannel.get(channel);
     if (prev) {
       const prevEnd = prev.type === "hold" ? prev.timeMs + prev.durationMs : prev.timeMs;
       if (note.timeMs < prevEnd + MIN_SAME_LANE_GAP_MS) {
@@ -326,21 +328,10 @@ function analyzeNoteConflicts(notes) {
         if (firstConflictTimeMs === null) firstConflictTimeMs = note.timeMs;
       }
     }
-    if (
-      !prev ||
-      (note.type === "hold" ? note.timeMs + note.durationMs : note.timeMs) >=
-        (prev.type === "hold" ? prev.timeMs + prev.durationMs : prev.timeMs)
-    ) {
-      prevByLane[note.lane] = note;
-    }
+    if (!prev || (note.type === "hold" ? note.timeMs + note.durationMs : note.timeMs) >=
+        (prev.type === "hold" ? prev.timeMs + prev.durationMs : prev.timeMs)) prevByChannel.set(channel, note);
   }
-
-  return {
-    valid: validation.valid,
-    errors: validation.errors,
-    conflictIds,
-    firstConflictTimeMs
-  };
+  return { valid: validation.valid, errors: validation.errors, conflictIds, firstConflictTimeMs };
 }
 
 function buildEditorMarkup() {
@@ -416,7 +407,6 @@ function buildEditorMarkup() {
             <button type="button" class="pe-seg-btn is-active" data-tool="tap" title="单点工具 (1)">单点 <kbd>1</kbd></button>
             <button type="button" class="pe-seg-btn" data-tool="hold" title="长按工具 (2)">长按 <kbd>2</kbd></button>
             <button type="button" class="pe-seg-btn" data-tool="select" title="选择与框选编辑 (3)">选择 <kbd>3</kbd></button>
-            <button type="button" class="pe-seg-btn" data-tool="dual" title="双押工具 (4)：单击生成双押单点，拖动生成双轨长按">双押 <kbd>4</kbd></button>
           </div>
         </div>
 
@@ -636,6 +626,10 @@ function buildEditorMarkup() {
                   </div>
                 </div>
                 <div class="pe-field">
+                  <label class="pe-label" for="pe-note-slot">同轨子位</label>
+                  <select id="pe-note-slot" class="pe-select pe-select-full" data-note-field="slot"><option value="0">主轨</option><option value="1">上翼</option></select>
+                </div>
+                <div class="pe-field">
                   <span class="pe-label">音符类型</span>
                   <div class="pe-segmented pe-segmented-full">
                     <button type="button" class="pe-seg-btn" data-note-type="tap">单点 Tap</button>
@@ -656,7 +650,6 @@ function buildEditorMarkup() {
                   <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm" data-action="mirrorSelected">上下轨翻转 (M)</button>
                   <button type="button" class="pe-btn pe-btn-danger pe-btn-sm" data-action="deleteSelected">删除音符</button>
                 </div>
-                <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm pe-btn-block pe-complete-dual-btn" data-action="completeDualNote">补齐对轨双押</button>
               </div>
 
               <div class="pe-note-multi-editor" data-el="noteMultiEditor" hidden>
@@ -803,7 +796,6 @@ export function createChartEditor(containerEl, options = {}) {
     addBpmChangeBtn: root.querySelector('[data-action="addBpmChange"]'),
     bpmChangesEmpty: root.querySelector('[data-el="bpmChangesEmpty"]'),
     bpmChangesList: root.querySelector('[data-el="bpmChangesList"]'),
-    completeDualBtn: root.querySelector('[data-action="completeDualNote"]'),
     syncSongMetaBtn: root.querySelector('[data-action="syncSongMeta"]')
   };
 
@@ -823,7 +815,8 @@ export function createChartEditor(containerEl, options = {}) {
 
   const noteInputs = {
     timeMs: root.querySelector('[data-note-field="timeMs"]'),
-    durationMs: root.querySelector('[data-note-field="durationMs"]')
+    durationMs: root.querySelector('[data-note-field="durationMs"]'),
+    slot: root.querySelector('[data-note-field="slot"]')
   };
 
   const statEls = {
@@ -857,7 +850,7 @@ export function createChartEditor(containerEl, options = {}) {
     panelCollapsed: false,
 
     // 编辑模式与视图参数
-    tool: "tap", // "tap" | "hold" | "dual" | "select"
+    tool: "tap", // "tap" | "hold" | "select"
     division: 4,
     snapEnabled: true,
     pxPerSec: DEFAULT_PX_PER_SEC,
@@ -922,6 +915,7 @@ export function createChartEditor(containerEl, options = {}) {
 
     // 实时录谱按住中的音符（lane -> { startMs, code }）
     liveHoldMap: { upper: null, lower: null },
+    liveWingTapCodes: new Set(),
 
     // 画布尺寸与交互状态
     canvasDpr: 1,
@@ -1027,17 +1021,23 @@ export function createChartEditor(containerEl, options = {}) {
       trackHeight,
       dividerY: trackTop + half,
       upperTop: trackTop,
-      upperCenterY: trackTop + half * 0.5,
       lowerTop: trackTop + half,
-      lowerCenterY: trackTop + half * 1.5,
       laneHeight: half
     };
   }
 
-  function yToLane(y) {
+  function yToLaneSlot(y) {
     const g = getLaneGeometry();
-    if (y < g.trackTop) return null;
-    return y < g.dividerY ? "upper" : "lower";
+    if (y < g.trackTop || y >= g.trackTop + g.trackHeight) return null;
+    if (y < g.dividerY) return { lane: "upper", slot: y < g.trackTop + g.laneHeight * 0.5 ? 1 : 0 };
+    return { lane: "lower", slot: y < g.dividerY + g.laneHeight * 0.5 ? 0 : 1 };
+  }
+
+  function laneSlotToY(lane, slot = 0) {
+    const g = getLaneGeometry();
+    const top = lane === "upper" ? g.upperTop : g.lowerTop;
+    const upperHalf = (lane === "upper" && slot === 1) || (lane === "lower" && slot === 0);
+    return top + g.laneHeight * (upperHalf ? 0.25 : 0.75);
   }
 
   function clampViewStart(ms) {
@@ -1327,11 +1327,11 @@ export function createChartEditor(containerEl, options = {}) {
       });
       noteInputs.timeMs.value = String(Math.round(note.timeMs));
       const isHold = note.type === "hold";
+      noteInputs.slot.value = String(isHold ? 0 : (note.slot ?? 0));
+      noteInputs.slot.disabled = isHold;
+      noteInputs.slot.options[1].textContent = note.lane === "upper" ? "上翼" : "下翼";
       els.noteDurationWrap.hidden = !isHold;
       noteInputs.durationMs.value = String(isHold ? Math.round(note.durationMs) : MIN_HOLD_DURATION_MS);
-      if (els.completeDualBtn) {
-        els.completeDualBtn.disabled = state.dualIds.has(note.id);
-      }
       return;
     }
 
@@ -1461,7 +1461,7 @@ export function createChartEditor(containerEl, options = {}) {
     const origById = new Map(origNotes.map((n) => [n.id, n]));
     for (const n of currentNotes) {
       const orig = origById.get(n.id);
-      if (!orig || orig.timeMs !== n.timeMs || orig.durationMs !== n.durationMs || orig.lane !== n.lane) {
+      if (!orig || orig.timeMs !== n.timeMs || orig.durationMs !== n.durationMs || orig.lane !== n.lane || (orig.slot ?? 0) !== (n.slot ?? 0)) {
         return true;
       }
     }
@@ -1787,6 +1787,7 @@ export function createChartEditor(containerEl, options = {}) {
         state.chart.notes.push({
           id: uid("rec"),
           lane,
+          slot: 0,
           type: "hold",
           timeMs: startTime,
           durationMs
@@ -1795,6 +1796,7 @@ export function createChartEditor(containerEl, options = {}) {
         state.chart.notes.push({
           id: uid("rec"),
           lane,
+          slot: 0,
           type: "tap",
           timeMs: startTime,
           durationMs: 0
@@ -1942,8 +1944,8 @@ export function createChartEditor(containerEl, options = {}) {
       const endMs = n.type === "hold" ? n.timeMs + n.durationMs : n.timeMs;
       if (endMs < visibleStart || n.timeMs > visibleEnd) continue;
 
-      const cy = n.lane === "upper" ? g.upperCenterY : g.lowerCenterY;
-      if (Math.abs(y - cy) > 22) continue;
+      const cy = laneSlotToY(n.lane, n.slot ?? 0);
+      if (Math.abs(y - cy) > Math.min(10, g.laneHeight * 0.18)) continue;
 
       const x1 = timeToX(n.timeMs);
       if (n.type === "hold") {
@@ -1989,6 +1991,7 @@ export function createChartEditor(containerEl, options = {}) {
     const baseTime = selected[0].timeMs;
     state.clipboard = selected.map((n) => ({
       lane: n.lane,
+      slot: n.slot === 1 ? 1 : 0,
       type: n.type,
       offsetMs: n.timeMs - baseTime,
       durationMs: n.type === "hold" ? n.durationMs : 0
@@ -2011,6 +2014,7 @@ export function createChartEditor(containerEl, options = {}) {
         state.chart.notes.push({
           id,
           lane: item.lane,
+          slot: item.slot === 1 ? 1 : 0,
           type: item.type,
           timeMs,
           durationMs: item.type === "hold" ? Math.max(MIN_HOLD_DURATION_MS, item.durationMs) : 0
@@ -2055,28 +2059,6 @@ export function createChartEditor(containerEl, options = {}) {
     showToast("已将选中音符对齐至当前节拍网格", "info");
   }
 
-  function completeDualNote() {
-    if (state.selectedIds.size !== 1) return;
-    const id = Array.from(state.selectedIds)[0];
-    const source = state.chart.notes.find((n) => n.id === id);
-    if (!source || state.dualIds.has(source.id)) return;
-
-    const targetLane = source.lane === "upper" ? "lower" : "upper";
-    const newId = uid(source.type === "hold" ? "h" : "n");
-    commitMutation(() => {
-      state.chart.notes.push({
-        id: newId,
-        lane: targetLane,
-        type: source.type,
-        timeMs: source.timeMs,
-        durationMs: source.type === "hold" ? source.durationMs : 0
-      });
-      state.selectedIds = new Set([source.id, newId]);
-      return true;
-    });
-    soundFx?.playHit?.(targetLane, "perfect", true);
-    showToast("已补齐对轨双押音符", "success");
-  }
 
   function addBpmChangeAtPlayhead() {
     const timeMs = Math.round(clampNumber(state.currentTimeMs, 0, Math.min(3600000, state.totalDurationMs), 0));
@@ -2152,31 +2134,22 @@ export function createChartEditor(containerEl, options = {}) {
     let fixedCount = 0;
     commitMutation(() => {
       sortNotesInPlace(state.chart.notes);
-      for (const lane of ["upper", "lower"]) {
-        const laneNotes = state.chart.notes.filter((n) => n.lane === lane);
-        let prevEnd = -Infinity;
-        for (const n of laneNotes) {
-          if (n.type === "hold" && n.durationMs < MIN_HOLD_DURATION_MS) {
-            n.durationMs = MIN_HOLD_DURATION_MS;
-            fixedCount++;
-          }
+      for (const n of state.chart.notes) {
+        if (n.slot === 1 && n.type === "hold") { n.slot = 0; fixedCount++; }
+      }
+      for (const lane of ["upper", "lower"]) for (const slot of [0, 1]) {
+        const channel = state.chart.notes.filter((n) => n.lane === lane && (n.slot ?? 0) === slot).sort((a,b)=>a.timeMs-b.timeMs);
+        let prev = null;
+        for (const n of channel) {
+          if (n.type === "hold" && n.durationMs < MIN_HOLD_DURATION_MS) { n.durationMs = MIN_HOLD_DURATION_MS; fixedCount++; }
+          const prevEnd = prev ? (prev.type === "hold" ? prev.timeMs + prev.durationMs : prev.timeMs) : -Infinity;
           if (n.timeMs < prevEnd + MIN_SAME_LANE_GAP_MS) {
-            // 若前一个是长按且截短后仍合法，优先截短前一个长按；否则顺延当前音符
-            const prevIdx = laneNotes.indexOf(n) - 1;
-            const prevNote = prevIdx >= 0 ? laneNotes[prevIdx] : null;
-            if (
-              prevNote &&
-              prevNote.type === "hold" &&
-              n.timeMs - prevNote.timeMs >= MIN_HOLD_DURATION_MS + MIN_SAME_LANE_GAP_MS
-            ) {
-              prevNote.durationMs = Math.round(n.timeMs - prevNote.timeMs - MIN_SAME_LANE_GAP_MS);
-              prevEnd = prevNote.timeMs + prevNote.durationMs;
-            } else {
-              n.timeMs = Math.round(prevEnd + MIN_SAME_LANE_GAP_MS);
-            }
+            if (prev && prev.type === "hold" && n.timeMs - prev.timeMs >= MIN_HOLD_DURATION_MS + MIN_SAME_LANE_GAP_MS) {
+              prev.durationMs = n.timeMs - prev.timeMs - MIN_SAME_LANE_GAP_MS;
+            } else n.timeMs = Math.round(prevEnd + MIN_SAME_LANE_GAP_MS);
             fixedCount++;
           }
-          prevEnd = n.type === "hold" ? n.timeMs + n.durationMs : n.timeMs;
+          prev = n;
         }
       }
       return fixedCount > 0;
@@ -2780,8 +2753,49 @@ export function createChartEditor(containerEl, options = {}) {
     ctx.restore();
   }
 
+  function drawWingEmblem(ctx, x, y, lane, { selected = false, conflict = false, ghost = false } = {}) {
+    const up = lane === "upper";
+    const color = up ? "#ffb274" : "#72f1e6";
+    ctx.save();
+    ctx.translate(x, y);
+    if (ghost) ctx.globalAlpha = 0.48;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = ghost ? 4 : 10;
+    ctx.beginPath();
+    ctx.moveTo(0, -8);
+    ctx.lineTo(8, 0);
+    ctx.lineTo(0, 8);
+    ctx.lineTo(-8, 0);
+    ctx.closePath();
+    ctx.fillStyle = up ? "rgba(255, 126, 71, 0.92)" : "rgba(46, 230, 214, 0.92)";
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = "rgba(255,255,255,0.95)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.beginPath();
+    if (up) {
+      ctx.moveTo(-3.5, -1); ctx.lineTo(3.5, -1); ctx.lineTo(0, 6.5);
+    } else {
+      ctx.moveTo(-3.5, 1); ctx.lineTo(3.5, 1); ctx.lineTo(0, -6.5);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "#fff";
+    ctx.fill();
+    if (selected || conflict) {
+      ctx.strokeStyle = conflict ? "#ff3b5c" : "#ffffff";
+      ctx.lineWidth = 2;
+      ctx.setLineDash(selected ? [3, 2] : []);
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
   function drawHoldRibbon(ctx, x1, x2, y, lane, { selected = false, conflict = false, tailHover = false, ghost = false } = {}) {
-    const ribbonH = 14;
+    const ribbonH = 10;
     const width = Math.max(4, x2 - x1);
     ctx.save();
     if (ghost) ctx.globalAlpha = 0.45;
@@ -2842,7 +2856,7 @@ export function createChartEditor(containerEl, options = {}) {
       ctx.strokeStyle = "#ff3b5c";
       ctx.lineWidth = 2;
       ctx.setLineDash([5, 3]);
-      ctx.strokeRect(x1 - 14, y - 16, width + 24, 32);
+      ctx.strokeRect(x1 - 11, y - 12, width + 20, 24);
       ctx.setLineDash([]);
     }
 
@@ -2862,12 +2876,14 @@ export function createChartEditor(containerEl, options = {}) {
     const endBucket = Math.min(bucketCount - 1, Math.ceil(visibleEndMs / bucketMs));
     if (endBucket < startBucket) return;
 
-    const maxAmp = g.laneHeight * 0.42;
+    const maxAmp = g.laneHeight * 0.18;
 
     // 在上下双轨各自温和铺底波形，既美观又让两轨读拍对齐毫不费力
     const lanes = [
-      { cy: g.upperCenterY, peakFill: "rgba(255, 148, 92, 0.16)", rmsFill: "rgba(255, 196, 128, 0.20)" },
-      { cy: g.lowerCenterY, peakFill: "rgba(46, 230, 214, 0.14)", rmsFill: "rgba(136, 248, 240, 0.19)" }
+      { cy: laneSlotToY("upper", 1), peakFill: "rgba(255, 148, 92, 0.10)", rmsFill: "rgba(255, 196, 128, 0.12)" },
+      { cy: laneSlotToY("upper", 0), peakFill: "rgba(255, 148, 92, 0.10)", rmsFill: "rgba(255, 196, 128, 0.12)" },
+      { cy: laneSlotToY("lower", 0), peakFill: "rgba(46, 230, 214, 0.10)", rmsFill: "rgba(136, 248, 240, 0.12)" },
+      { cy: laneSlotToY("lower", 1), peakFill: "rgba(46, 230, 214, 0.10)", rmsFill: "rgba(136, 248, 240, 0.12)" }
     ];
 
     const barWidth = Math.max(1.2, (bucketMs / 1000) * state.pxPerSec + 0.4);
@@ -3100,13 +3116,19 @@ export function createChartEditor(containerEl, options = {}) {
 
     // 上轨徽标
     const upKeys = state.keyBindings.upper.map(formatKeyCodeLabel).join("/");
-    drawUpperCrystal(ctx, LANE_GUTTER_WIDTH / 2, g.upperCenterY - 16, 9, {});
+    ctx.fillStyle = "rgba(255, 205, 160, 0.62)";
+    ctx.font = "500 8.5px system-ui, sans-serif";
+    ctx.fillText("上翼", LANE_GUTTER_WIDTH / 2, g.trackTop + g.laneHeight * 0.14);
+    drawUpperCrystal(ctx, LANE_GUTTER_WIDTH / 2, laneSlotToY("upper", 0) - 14, 7, {});
     ctx.fillStyle = "#ffc092";
-    ctx.font = "600 12px system-ui, -apple-system, sans-serif";
-    ctx.fillText("上轨", LANE_GUTTER_WIDTH / 2, g.upperCenterY + 6);
+    ctx.font = "600 11px system-ui, -apple-system, sans-serif";
+    ctx.fillText("上轨", LANE_GUTTER_WIDTH / 2, g.trackTop + g.laneHeight * 0.44);
     ctx.fillStyle = "rgba(255, 198, 150, 0.72)";
-    ctx.font = "500 10px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(upKeys, LANE_GUTTER_WIDTH / 2, g.upperCenterY + 22);
+    ctx.font = "500 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillText(upKeys, LANE_GUTTER_WIDTH / 2, g.trackTop + g.laneHeight * 0.57);
+    ctx.fillStyle = "rgba(255, 205, 160, 0.62)";
+    ctx.font = "500 8.5px system-ui, sans-serif";
+    ctx.fillText("主轨", LANE_GUTTER_WIDTH / 2, g.trackTop + g.laneHeight * 0.91);
 
     // 中间轨道分隔线
     ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
@@ -3117,14 +3139,19 @@ export function createChartEditor(containerEl, options = {}) {
 
     // 下轨徽标
     const downKeys = state.keyBindings.lower.map(formatKeyCodeLabel).join("/");
-    drawLowerOrb(ctx, LANE_GUTTER_WIDTH / 2, g.lowerCenterY - 16, 9, {});
+    ctx.fillStyle = "rgba(144, 245, 236, 0.62)";
+    ctx.font = "500 8.5px system-ui, sans-serif";
+    ctx.fillText("主轨", LANE_GUTTER_WIDTH / 2, g.dividerY + g.laneHeight * 0.14);
+    drawLowerOrb(ctx, LANE_GUTTER_WIDTH / 2, laneSlotToY("lower", 0) - 14, 7, {});
     ctx.fillStyle = "#8df5ec";
-    ctx.font = "600 12px system-ui, -apple-system, sans-serif";
-    ctx.fillText("下轨", LANE_GUTTER_WIDTH / 2, g.lowerCenterY + 6);
+    ctx.font = "600 11px system-ui, -apple-system, sans-serif";
+    ctx.fillText("下轨", LANE_GUTTER_WIDTH / 2, g.dividerY + g.laneHeight * 0.44);
     ctx.fillStyle = "rgba(141, 245, 236, 0.72)";
-    ctx.font = "500 10px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(downKeys, LANE_GUTTER_WIDTH / 2, g.lowerCenterY + 22);
-
+    ctx.font = "500 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillText(downKeys, LANE_GUTTER_WIDTH / 2, g.dividerY + g.laneHeight * 0.57);
+    ctx.fillStyle = "rgba(144, 245, 236, 0.62)";
+    ctx.font = "500 8.5px system-ui, sans-serif";
+    ctx.fillText("下翼", LANE_GUTTER_WIDTH / 2, g.dividerY + g.laneHeight * 0.91);
     ctx.restore();
   }
 
@@ -3171,15 +3198,29 @@ export function createChartEditor(containerEl, options = {}) {
     ctx.strokeStyle = "rgba(255, 160, 112, 0.16)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(LANE_GUTTER_WIDTH, Math.round(g.upperCenterY) + 0.5);
-    ctx.lineTo(w, Math.round(g.upperCenterY) + 0.5);
+    ctx.moveTo(LANE_GUTTER_WIDTH, Math.round(laneSlotToY("upper", 0)) + 0.5);
+    ctx.lineTo(w, Math.round(laneSlotToY("upper", 0)) + 0.5);
     ctx.stroke();
 
     ctx.strokeStyle = "rgba(72, 232, 220, 0.16)";
     ctx.beginPath();
-    ctx.moveTo(LANE_GUTTER_WIDTH, Math.round(g.lowerCenterY) + 0.5);
-    ctx.lineTo(w, Math.round(g.lowerCenterY) + 0.5);
+    ctx.moveTo(LANE_GUTTER_WIDTH, Math.round(laneSlotToY("lower", 0)) + 0.5);
+    ctx.lineTo(w, Math.round(laneSlotToY("lower", 0)) + 0.5);
     ctx.stroke();
+
+    // 每条主轨带内的子槽虚线分隔
+    ctx.save();
+    ctx.strokeStyle = "rgba(207, 220, 250, 0.24)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 5]);
+    ctx.beginPath();
+    ctx.moveTo(LANE_GUTTER_WIDTH, Math.round(g.trackTop + g.laneHeight * 0.5) + 0.5);
+    ctx.lineTo(w, Math.round(g.trackTop + g.laneHeight * 0.5) + 0.5);
+    ctx.moveTo(LANE_GUTTER_WIDTH, Math.round(g.dividerY + g.laneHeight * 0.5) + 0.5);
+    ctx.lineTo(w, Math.round(g.dividerY + g.laneHeight * 0.5) + 0.5);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
 
     // 上下轨中间分隔线
     ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
@@ -3211,7 +3252,24 @@ export function createChartEditor(containerEl, options = {}) {
       if (pair.timeMs < visibleStartMs - 100 || pair.timeMs > visibleEndMs + 100) continue;
       const xUp = timeToX(pair.upper.timeMs);
       const xDown = timeToX(pair.lower.timeMs);
-      drawDualChordBeam(ctx, xUp, g.upperCenterY, xDown, g.lowerCenterY);
+      drawDualChordBeam(ctx, xUp, laneSlotToY("upper", pair.upper.slot ?? 0), xDown, laneSlotToY("lower", pair.lower.slot ?? 0));
+    }
+
+    // 同轨同拍的主轨与翼轨以细丝连接
+    for (const lane of ["upper", "lower"]) {
+      const primary = state.chart.notes.filter((n) => n.lane === lane && (n.slot ?? 0) === 0);
+      const wing = state.chart.notes.filter((n) => n.lane === lane && n.slot === 1);
+      for (const a of primary) for (const b of wing) {
+        if (Math.abs(a.timeMs - b.timeMs) > DUAL_SYNC_WINDOW_MS) continue;
+        const x1 = timeToX(a.timeMs), x2 = timeToX(b.timeMs);
+        if (Math.min(x1, x2) < LANE_GUTTER_WIDTH || Math.max(x1, x2) > w) continue;
+        ctx.strokeStyle = lane === "upper" ? "rgba(255, 160, 112, 0.62)" : "rgba(72, 232, 220, 0.62)";
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(x1, laneSlotToY(lane, 0));
+        ctx.lineTo(x2, laneSlotToY(lane, 1));
+        ctx.stroke();
+      }
     }
 
     // 4b. 长按丝带（先画丝带再画音符头，层次分明）
@@ -3221,7 +3279,7 @@ export function createChartEditor(containerEl, options = {}) {
       if (endMs < visibleStartMs - 100 || note.timeMs > visibleEndMs + 100) continue;
       const x1 = timeToX(note.timeMs);
       const x2 = timeToX(endMs);
-      const cy = note.lane === "upper" ? g.upperCenterY : g.lowerCenterY;
+      const cy = laneSlotToY(note.lane, note.slot ?? 0);
       const isTailHover = state.hover?.hitNoteId === note.id && state.hover?.hitPart === "tail";
       drawHoldRibbon(ctx, x1, x2, cy, note.lane, {
         selected: state.selectedIds.has(note.id),
@@ -3234,23 +3292,25 @@ export function createChartEditor(containerEl, options = {}) {
     for (const note of state.chart.notes) {
       if (note.timeMs < visibleStartMs - 80 || note.timeMs > visibleEndMs + 80) continue;
       const x = timeToX(note.timeMs);
-      const cy = note.lane === "upper" ? g.upperCenterY : g.lowerCenterY;
+      const cy = laneSlotToY(note.lane, note.slot ?? 0);
       const style = {
         selected: state.selectedIds.has(note.id),
         dual: state.dualIds.has(note.id),
         conflict: state.conflictIds.has(note.id)
       };
-      if (note.lane === "upper") {
+      if ((note.slot ?? 0) === 1) {
+        drawWingEmblem(ctx, x, cy, note.lane, style);
+      } else if (note.lane === "upper") {
         drawUpperCrystal(ctx, x, cy, 11.5, style);
       } else {
         drawLowerOrb(ctx, x, cy, 11, style);
       }
     }
 
-    // 4d. 正在拉绘的新长按 / 双轨长按预览
+    // 4d. 正在拉绘的新长按预览
     if (state.interaction?.type === "create-hold") {
       const { lane, startMs, endMs } = state.interaction;
-      const cy = lane === "upper" ? g.upperCenterY : g.lowerCenterY;
+      const cy = laneSlotToY(lane, 0);
       const x1 = timeToX(startMs);
       const x2 = timeToX(Math.max(startMs + MIN_HOLD_DURATION_MS, endMs));
       drawHoldRibbon(ctx, x1, x2, cy, lane, { ghost: true });
@@ -3266,40 +3326,12 @@ export function createChartEditor(containerEl, options = {}) {
       ctx.fillText(durText, x2 + 14, cy + 4);
     }
 
-    if (state.interaction?.type === "create-dual-hold") {
-      const { startMs, startTimeMs, endTimeMs, isDragging } = state.interaction;
-      const anchorMs = startTimeMs ?? startMs;
-      const holdStart = isDragging ? Math.min(anchorMs, endTimeMs) : anchorMs;
-      const holdEnd = isDragging ? Math.max(anchorMs, endTimeMs) : anchorMs;
-      const x1 = timeToX(holdStart);
-      if (isDragging && holdEnd - holdStart >= MIN_HOLD_DURATION_MS) {
-        const x2 = timeToX(holdEnd);
-        drawDualChordBeam(ctx, x1, g.upperCenterY, x1, g.lowerCenterY, { ghost: true });
-        drawHoldRibbon(ctx, x1, x2, g.upperCenterY, "upper", { ghost: true });
-        drawHoldRibbon(ctx, x1, x2, g.lowerCenterY, "lower", { ghost: true });
-        drawUpperCrystal(ctx, x1, g.upperCenterY, 11.5, { dual: true, ghost: true });
-        drawLowerOrb(ctx, x1, g.lowerCenterY, 11, { dual: true, ghost: true });
-
-        const durText = `${Math.round(holdEnd - holdStart)} ms`;
-        const midY = (g.upperCenterY + g.lowerCenterY) * 0.5;
-        ctx.fillStyle = "rgba(12, 16, 32, 0.88)";
-        drawRoundedRect(ctx, x2 + 8, midY - 11, 58, 22, 6);
-        ctx.fill();
-        ctx.fillStyle = "#ffe0a3";
-        ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-        ctx.fillText(durText, x2 + 14, midY + 4);
-      } else {
-        drawDualChordBeam(ctx, x1, g.upperCenterY, x1, g.lowerCenterY, { ghost: true });
-        drawUpperCrystal(ctx, x1, g.upperCenterY, 11.5, { dual: true, ghost: true });
-        drawLowerOrb(ctx, x1, g.lowerCenterY, 11, { dual: true, ghost: true });
-      }
-    }
 
     // 4e. 实时录谱按住中的动态预览
     for (const lane of ["upper", "lower"]) {
       const rec = state.liveHoldMap[lane];
       if (!rec) continue;
-      const cy = lane === "upper" ? g.upperCenterY : g.lowerCenterY;
+      const cy = laneSlotToY(lane, 0);
       const x1 = timeToX(rec.startMs);
       const x2 = timeToX(Math.max(rec.startMs, state.currentTimeMs));
       if (x2 - x1 > 4) {
@@ -3313,13 +3345,10 @@ export function createChartEditor(containerEl, options = {}) {
     if (!state.interaction && state.hover && state.hover.lane && !state.hover.hitNoteId) {
       const gx = timeToX(state.hover.snappedTimeMs);
       if (state.tool === "tap" || state.tool === "hold") {
-        const gy = state.hover.lane === "upper" ? g.upperCenterY : g.lowerCenterY;
-        if (state.hover.lane === "upper") drawUpperCrystal(ctx, gx, gy, 11, { ghost: true });
-        else drawLowerOrb(ctx, gx, gy, 10.5, { ghost: true });
-      } else if (state.tool === "dual") {
-        drawDualChordBeam(ctx, gx, g.upperCenterY, gx, g.lowerCenterY, { ghost: true });
-        drawUpperCrystal(ctx, gx, g.upperCenterY, 11, { dual: true, ghost: true });
-        drawLowerOrb(ctx, gx, g.lowerCenterY, 10.5, { dual: true, ghost: true });
+        const gy = laneSlotToY(state.hover.lane, state.tool === "hold" ? 0 : (state.hover.slot ?? 0));
+        if (state.tool === "tap" && state.hover.slot === 1) drawWingEmblem(ctx, gx, gy, state.hover.lane, { ghost: true });
+        else if (state.hover.lane === "upper") drawUpperCrystal(ctx, gx, gy, 9, { ghost: true });
+        else drawLowerOrb(ctx, gx, gy, 9, { ghost: true });
       } else if (state.tool === "select" && !state.offsetDragMode) {
         ctx.save();
         ctx.strokeStyle = "rgba(255, 214, 128, 0.55)";
@@ -3437,11 +3466,13 @@ export function createChartEditor(containerEl, options = {}) {
     }
 
     // 2. 全曲音符密度热力点
-    const upperY = h * 0.28;
-    const lowerY = h * 0.72;
+    const upperY = h * 0.26;
+    const upperMainY = h * 0.39;
+    const lowerMainY = h * 0.61;
+    const lowerY = h * 0.74;
     for (const n of state.chart.notes) {
       const x = (n.timeMs / dur) * w;
-      const y = n.lane === "upper" ? upperY : lowerY;
+      const y = n.lane === "upper" ? ((n.slot ?? 0) === 1 ? upperY : upperMainY) : ((n.slot ?? 0) === 1 ? lowerY : lowerMainY);
       const isConflict = state.conflictIds.has(n.id);
       const isDual = state.dualIds.has(n.id);
 
@@ -3521,19 +3552,30 @@ export function createChartEditor(containerEl, options = {}) {
       const appliedDeltaMs = Math.round(
         clampNumber(targetAnchorMs - inter.anchorOrigTimeMs, minDeltaMs, maxDeltaMs, 0)
       );
-      const targetLane = yToLane(pointerY);
+      const targetLaneSlot = yToLaneSlot(pointerY);
+      const targetLane = targetLaneSlot?.lane || null;
       const flipLane = Boolean(targetLane && targetLane !== inter.anchorOrigLane);
 
       for (const n of state.chart.notes) {
         const orig = inter.origins.get(n.id);
         if (!orig) continue;
         n.timeMs = Math.round(orig.timeMs + appliedDeltaMs);
-        if (inter.origins.size === 1 && targetLane) {
-          n.lane = targetLane;
-        } else if (flipLane) {
-          n.lane = orig.lane === "upper" ? "lower" : "upper";
+        if (inter.origins.size === 1 && targetLaneSlot) {
+          n.lane = targetLaneSlot.lane;
+          n.slot = n.type === "hold" ? 0 : targetLaneSlot.slot;
+        } else if (inter.allTaps) {
+          const shiftedSlot = yToLaneSlot(laneSlotToY(orig.lane, orig.slot) + pointerY - inter.startY);
+          if (shiftedSlot) {
+            n.lane = shiftedSlot.lane;
+            n.slot = shiftedSlot.slot;
+          }
         } else {
-          n.lane = orig.lane;
+          if (targetLaneSlot && targetLaneSlot.lane !== inter.anchorOrigLane) {
+            n.lane = orig.lane === "upper" ? "lower" : "upper";
+          } else {
+            n.lane = orig.lane;
+          }
+          n.slot = n.type === "hold" ? 0 : (targetLaneSlot?.slot ?? orig.slot ?? 0);
         }
       }
 
@@ -3545,18 +3587,13 @@ export function createChartEditor(containerEl, options = {}) {
 
     if (inter.type === "create-hold") {
       const targetEnd = snapTimeMs(rawTime);
+      const target = yToLaneSlot(pointerY);
+      if (target) inter.lane = target.lane;
       inter.endMs = Math.max(inter.startMs + MIN_HOLD_DURATION_MS, targetEnd);
       state.needsRedraw = true;
       return;
     }
 
-    if (inter.type === "create-dual-hold") {
-      if (inter.isDragging) {
-        inter.endTimeMs = snapTimeMs(rawTime);
-        state.needsRedraw = true;
-      }
-      return;
-    }
 
     if (inter.type === "marquee") {
       inter.curTimeMs = clampNumber(rawTime, 0, state.totalDurationMs, 0);
@@ -3571,7 +3608,7 @@ export function createChartEditor(containerEl, options = {}) {
 
       const nextSet = new Set(inter.baseSelection);
       for (const n of state.chart.notes) {
-        const ny = n.lane === "upper" ? g.upperCenterY : g.lowerCenterY;
+        const ny = laneSlotToY(n.lane, n.slot ?? 0);
         if (ny < minY - 12 || ny > maxY + 12) continue;
         const nStart = n.timeMs;
         const nEnd = n.type === "hold" ? n.timeMs + n.durationMs : n.timeMs;
@@ -3597,7 +3634,6 @@ export function createChartEditor(containerEl, options = {}) {
     const eligible =
       inter.type === "scrub" ||
       inter.type === "create-hold" ||
-      (inter.type === "create-dual-hold" && inter.isDragging) ||
       inter.type === "resize-tail" ||
       (inter.type === "marquee" && (inter.dragged || Math.hypot((inter.pointerX ?? inter.startX) - inter.startX, (inter.pointerY ?? inter.startY) - inter.startY) > 5)) ||
       (inter.type === "move-notes" && inter.moved);
@@ -3783,7 +3819,8 @@ export function createChartEditor(containerEl, options = {}) {
     }
 
     const hit = hitTestNote(pt.x, pt.y);
-    const lane = yToLane(pt.y);
+    const laneSlot = yToLaneSlot(pt.y);
+    const lane = laneSlot?.lane || null;
     const rawTimeMs = xToTime(pt.x);
 
     // 2. 命中长按音符尾端手柄（任意工具下皆可直接缩放时长）
@@ -3821,7 +3858,7 @@ export function createChartEditor(containerEl, options = {}) {
       let maxOrigTime = -Infinity;
       for (const n of state.chart.notes) {
         if (state.selectedIds.has(n.id)) {
-          origins.set(n.id, { timeMs: n.timeMs, lane: n.lane, durationMs: n.type === "hold" ? n.durationMs : 0 });
+          origins.set(n.id, { timeMs: n.timeMs, lane: n.lane, slot: n.slot ?? 0, durationMs: n.type === "hold" ? n.durationMs : 0 });
           if (n.timeMs < minOrigTime) minOrigTime = n.timeMs;
           const endTime = n.type === "hold" ? n.timeMs + n.durationMs : n.timeMs;
           if (endTime > maxOrigTime) maxOrigTime = endTime;
@@ -3839,6 +3876,7 @@ export function createChartEditor(containerEl, options = {}) {
         pointerY: pt.y,
         startRawTimeMs: rawTimeMs,
         origins,
+        allTaps: Array.from(state.selectedIds).every((id) => state.chart.notes.find((n) => n.id === id)?.type === "tap"),
         minOrigTime,
         maxOrigTime,
         preSnapshot: captureSnapshot(),
@@ -3859,6 +3897,7 @@ export function createChartEditor(containerEl, options = {}) {
         state.chart.notes.push({
           id,
           lane,
+          slot: laneSlot?.slot ?? 0,
           type: "tap",
           timeMs: snappedTime,
           durationMs: 0
@@ -3887,22 +3926,6 @@ export function createChartEditor(containerEl, options = {}) {
       return;
     }
 
-    if (state.tool === "dual") {
-      const startMs = snapTimeMs(rawTimeMs);
-      state.interaction = {
-        type: "create-dual-hold",
-        pointerId: event.pointerId,
-        startX: pt.x,
-        startY: pt.y,
-        pointerX: pt.x,
-        pointerY: pt.y,
-        startTimeMs: startMs,
-        endTimeMs: startMs,
-        isDragging: false
-      };
-      state.needsRedraw = true;
-      return;
-    }
 
     // 选择工具：轻点吸附播放头，拖动超过阈值进入跨屏框选
     state.interaction = {
@@ -3926,7 +3949,8 @@ export function createChartEditor(containerEl, options = {}) {
     const pt = getCanvasLocalPoint(els.mainCanvas, event);
     const rawTime = xToTime(pt.x);
     const snapped = snapTimeMs(rawTime);
-    const lane = yToLane(pt.y);
+    const laneSlot = yToLaneSlot(pt.y);
+    const lane = laneSlot?.lane || null;
 
     if (pt.x >= LANE_GUTTER_WIDTH) {
       els.cursorBadge.textContent = `光标 ${formatTimeMs(Math.max(0, rawTime))}`;
@@ -3941,6 +3965,7 @@ export function createChartEditor(containerEl, options = {}) {
         timeMs: rawTime,
         snappedTimeMs: snapped,
         lane,
+        slot: laneSlot?.slot ?? 0,
         hitNoteId: hit?.note.id || null,
         hitPart: hit?.part || null
       };
@@ -3992,13 +4017,6 @@ export function createChartEditor(containerEl, options = {}) {
       return;
     }
 
-    if (inter.type === "create-dual-hold") {
-      if (!inter.isDragging && Math.abs(pt.x - inter.startX) > 8) {
-        inter.isDragging = true;
-      }
-      applyActiveDragAtPointer(inter, pt.x, pt.y);
-      return;
-    }
 
     if (inter.type === "marquee") {
       if (!inter.dragged && Math.hypot(pt.x - inter.startX, pt.y - inter.startY) > 5) {
@@ -4048,6 +4066,7 @@ export function createChartEditor(containerEl, options = {}) {
         state.chart.notes.push({
           id,
           lane: inter.lane,
+          slot: 0,
           type: "hold",
           timeMs: inter.startMs,
           durationMs
@@ -4058,25 +4077,7 @@ export function createChartEditor(containerEl, options = {}) {
       if (state.hitSoundEnabled) {
         soundFx?.playHit?.(inter.lane, "perfect", state.dualIds.has(id));
       }
-    } else if (inter.type === "create-dual-hold") {
-      const holdStart = inter.isDragging ? Math.min(inter.startTimeMs, inter.endTimeMs) : inter.startTimeMs;
-      const holdEnd = inter.isDragging ? Math.max(inter.startTimeMs, inter.endTimeMs) : inter.startTimeMs;
-      const isHold = inter.isDragging && holdEnd - holdStart >= MIN_HOLD_DURATION_MS;
-      const upId = uid(isHold ? "h" : "n");
-      const lowId = uid(isHold ? "h" : "n");
-      const durationMs = isHold ? Math.round(holdEnd - holdStart) : 0;
-      const type = isHold ? "hold" : "tap";
-      commitMutation(() => {
-        state.chart.notes.push(
-          { id: upId, lane: "upper", type, timeMs: holdStart, durationMs },
-          { id: lowId, lane: "lower", type, timeMs: holdStart, durationMs }
-        );
-        state.selectedIds = new Set([upId, lowId]);
-        return true;
-      });
-      if (state.hitSoundEnabled) {
-        soundFx?.playHit?.("upper", "perfect", true);
-      }
+
     } else if (inter.type === "marquee" && !inter.dragged) {
       if (!inter.ctrlOrMeta) {
         state.selectedIds.clear();
@@ -4235,13 +4236,18 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function setTool(tool) {
-    if (!["tap", "hold", "dual", "select"].includes(tool)) return;
+    if (!["tap", "hold", "select"].includes(tool)) return;
     state.tool = tool;
     root.querySelectorAll("[data-tool]").forEach((btn) => {
       btn.classList.toggle("is-active", btn.dataset.tool === tool);
     });
     updateCanvasCursor(state.hover);
     state.needsRedraw = true;
+  }
+
+  function isRecentPrimaryNote(lane, timeMs) {
+    return state.chart.notes.some((note) => note.lane === lane && (note.slot ?? 0) === 0 &&
+      Math.abs(note.timeMs - timeMs) < MIN_SAME_LANE_GAP_MS);
   }
 
   function setRecordMode(enabled) {
@@ -4303,16 +4309,29 @@ export function createChartEditor(containerEl, options = {}) {
       if (matchedLane) {
         event.preventDefault();
         if (event.repeat) return;
-        if (!state.liveHoldMap[matchedLane]) {
-          state.liveHoldMap[matchedLane] = {
-            startMs: state.currentTimeMs,
-            code: event.code
-          };
-          const otherActive = Boolean(state.liveHoldMap[matchedLane === "upper" ? "lower" : "upper"]);
+        const rec = state.liveHoldMap[matchedLane];
+        const timeMs = state.recordSnap ? snapTimeMs(state.currentTimeMs, true) : Math.round(state.currentTimeMs);
+        const occupiedPrimary = isRecentPrimaryNote(matchedLane, timeMs);
+        const occupiedWing = state.chart.notes.some((note) => note.lane === matchedLane && note.slot === 1 &&
+          Math.abs(note.timeMs - timeMs) < MIN_SAME_LANE_GAP_MS);
+        const secondPrimaryKey = Boolean(rec && event.code !== rec.code);
+        if (secondPrimaryKey || occupiedPrimary) {
+          if (occupiedWing) return;
+          const id = uid("rec");
+          commitMutation(() => {
+            state.chart.notes.push({ id, lane: matchedLane, slot: 1, type: "tap", timeMs, durationMs: 0 });
+            state.selectedIds = new Set([id]);
+            return true;
+          });
+          state.liveWingTapCodes.add(event.code);
           soundFx?.unlock?.();
-          soundFx?.playHit?.(matchedLane, "perfect", otherActive);
-          state.needsRedraw = true;
+          soundFx?.playHit?.(matchedLane, "perfect", true);
+        } else if (!rec) {
+          state.liveHoldMap[matchedLane] = { startMs: state.currentTimeMs, code: event.code, slot: 0 };
+          soundFx?.unlock?.();
+          soundFx?.playHit?.(matchedLane, "perfect", false);
         }
+        state.needsRedraw = true;
         return;
       }
     }
@@ -4366,8 +4385,6 @@ export function createChartEditor(containerEl, options = {}) {
         setTool("hold");
       } else if (event.key === "3") {
         setTool("select");
-      } else if (event.key === "4") {
-        setTool("dual");
       } else if (keyLower === "m") {
         event.preventDefault();
         mirrorSelectedNotes();
@@ -4394,6 +4411,7 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function handleKeyUp(event) {
+    if (state.liveWingTapCodes.delete(event.code)) return;
     if (state.destroyed || !state.recordMode) return;
     if (areShortcutsSuspended()) return;
     for (const lane of ["upper", "lower"]) {
@@ -4410,9 +4428,9 @@ export function createChartEditor(containerEl, options = {}) {
           if (rawDur >= MIN_HOLD_DURATION_MS) {
             const endTime = state.recordSnap ? snapTimeMs(rawEnd, true) : Math.round(rawEnd);
             const durationMs = Math.max(MIN_HOLD_DURATION_MS, Math.round(endTime - startTime));
-            state.chart.notes.push({ id, lane, type: "hold", timeMs: startTime, durationMs });
+            state.chart.notes.push({ id, lane, slot: 0, type: "hold", timeMs: startTime, durationMs });
           } else {
-            state.chart.notes.push({ id, lane, type: "tap", timeMs: startTime, durationMs: 0 });
+            state.chart.notes.push({ id, lane, slot: 0, type: "tap", timeMs: startTime, durationMs: 0 });
           }
           state.selectedIds = new Set([id]);
           return true;
@@ -4518,6 +4536,7 @@ export function createChartEditor(containerEl, options = {}) {
           const note = state.chart.notes.find((n) => n.id === id);
           if (!note || note.lane === nextLane) return false;
           note.lane = nextLane;
+          if (note.type === "hold") note.slot = 0;
           return true;
         });
         return;
@@ -4531,6 +4550,7 @@ export function createChartEditor(containerEl, options = {}) {
           const note = state.chart.notes.find((n) => n.id === id);
           if (!note || note.type === nextType) return false;
           note.type = nextType;
+          if (nextType === "hold") note.slot = 0;
           note.durationMs = nextType === "hold" ? Math.max(MIN_HOLD_DURATION_MS, Math.round(getStepMs())) : 0;
           return true;
         });
@@ -4677,9 +4697,6 @@ export function createChartEditor(containerEl, options = {}) {
           break;
         case "addBpmChange":
           addBpmChangeAtPlayhead();
-          break;
-        case "completeDualNote":
-          completeDualNote();
           break;
         case "syncSongMeta":
           if (callbacks.onSaveSongMeta && state.song?.id) {
@@ -4923,6 +4940,18 @@ export function createChartEditor(containerEl, options = {}) {
     bindMixerSlider(els.mixMetroSlider, els.mixMetroVal, "metronome", () => {
       soundFx?.unlock?.();
       soundFx?.playMetronome?.(true);
+    });
+
+    noteInputs.slot.addEventListener("change", () => {
+      if (state.selectedIds.size !== 1) return;
+      const id = Array.from(state.selectedIds)[0];
+      const nextSlot = noteInputs.slot.value === "1" ? 1 : 0;
+      commitMutation(() => {
+        const note = state.chart.notes.find((n) => n.id === id);
+        if (!note || note.type === "hold" || note.slot === nextSlot) return false;
+        note.slot = nextSlot;
+        return true;
+      });
     });
 
     // 单音符精细数值编辑
