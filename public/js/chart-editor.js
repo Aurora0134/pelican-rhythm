@@ -9,9 +9,18 @@ import {
   MIN_HOLD_DURATION_MS,
   MIN_SAME_LANE_GAP_MS,
   DUAL_SYNC_WINDOW_MS,
+  MAX_BPM_CHANGES,
+  MIN_BPM,
+  MAX_BPM,
   clampNumber,
   sanitizeText,
   validateNotes,
+  validateBpmChanges,
+  buildTempoSegments,
+  getTempoSegmentAt,
+  snapTimeToTempoGrid,
+  stepTimeOnTempoGrid,
+  collectTempoBeatsInRange,
   computeDualPairs
 } from "/shared/chart-schema.js";
 
@@ -26,6 +35,7 @@ const RULER_HEIGHT = 34;
 const LANE_GUTTER_WIDTH = 78;
 const NOTE_HIT_RADIUS = 15;
 const HANDLE_HIT_HALF_W = 10;
+const EDGE_ZONE_PX = 36;
 
 const DIFFICULTY_LABELS = Object.freeze({
   easy: "简单 Easy",
@@ -52,6 +62,16 @@ function deepCloneNotes(notes) {
     timeMs: n.timeMs,
     durationMs: n.type === "hold" ? n.durationMs : 0
   }));
+}
+
+function deepCloneBpmChanges(bpmChanges) {
+  if (!Array.isArray(bpmChanges)) return [];
+  return bpmChanges
+    .map((c) => ({
+      timeMs: Math.round(Number(c?.timeMs) || 0),
+      bpm: Number(clampNumber(c?.bpm, MIN_BPM, MAX_BPM, 120).toFixed(2))
+    }))
+    .sort((a, b) => a.timeMs - b.timeMs);
 }
 
 function sortNotesInPlace(notes) {
@@ -396,6 +416,7 @@ function buildEditorMarkup() {
             <button type="button" class="pe-seg-btn is-active" data-tool="tap" title="单点工具 (1)">单点 <kbd>1</kbd></button>
             <button type="button" class="pe-seg-btn" data-tool="hold" title="长按工具 (2)">长按 <kbd>2</kbd></button>
             <button type="button" class="pe-seg-btn" data-tool="select" title="选择与框选编辑 (3)">选择 <kbd>3</kbd></button>
+            <button type="button" class="pe-seg-btn" data-tool="dual" title="双押工具 (4)：单击生成双押单点，拖动生成双轨长按">双押 <kbd>4</kbd></button>
           </div>
         </div>
 
@@ -585,6 +606,15 @@ function buildEditorMarkup() {
                 </div>
               </div>
 
+              <div class="pe-bpm-changes-box">
+                <div class="pe-bpm-changes-head">
+                  <span class="pe-bpm-changes-title">变速节点</span>
+                  <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm pe-bpm-add-btn" data-action="addBpmChange">在播放头添加变速</button>
+                </div>
+                <div class="pe-bpm-changes-empty" data-el="bpmChangesEmpty">当前为恒定速度；可在播放头位置添加变速节点。</div>
+                <div class="pe-bpm-changes-list" data-el="bpmChangesList" hidden></div>
+              </div>
+
               <button type="button" class="pe-btn pe-btn-ghost pe-btn-block pe-sync-song-btn" data-action="syncSongMeta" hidden>
                 同步 BPM 与偏移至曲目信息
               </button>
@@ -626,6 +656,7 @@ function buildEditorMarkup() {
                   <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm" data-action="mirrorSelected">上下轨翻转 (M)</button>
                   <button type="button" class="pe-btn pe-btn-danger pe-btn-sm" data-action="deleteSelected">删除音符</button>
                 </div>
+                <button type="button" class="pe-btn pe-btn-secondary pe-btn-sm pe-btn-block pe-complete-dual-btn" data-action="completeDualNote">补齐对轨双押</button>
               </div>
 
               <div class="pe-note-multi-editor" data-el="noteMultiEditor" hidden>
@@ -769,6 +800,9 @@ export function createChartEditor(containerEl, options = {}) {
     recordSnapBtn: root.querySelector('[data-action="toggleRecordSnap"]'),
     panelToggleBtn: root.querySelector('[data-action="togglePanel"]'),
     applyTapTempoBtn: root.querySelector('[data-action="applyTapTempo"]'),
+    bpmChangesEmpty: root.querySelector('[data-el="bpmChangesEmpty"]'),
+    bpmChangesList: root.querySelector('[data-el="bpmChangesList"]'),
+    completeDualBtn: root.querySelector('[data-action="completeDualNote"]'),
     syncSongMetaBtn: root.querySelector('[data-action="syncSongMeta"]')
   };
 
@@ -814,14 +848,15 @@ export function createChartEditor(containerEl, options = {}) {
       offsetMs: 0,
       noteSpeed: 1.0,
       version: CHART_VERSION,
-      notes: []
+      notes: [],
+      bpmChanges: []
     },
     dirty: false,
     saving: false,
     panelCollapsed: false,
 
     // 编辑模式与视图参数
-    tool: "tap", // "tap" | "hold" | "select"
+    tool: "tap", // "tap" | "hold" | "dual" | "select"
     division: 4,
     snapEnabled: true,
     pxPerSec: DEFAULT_PX_PER_SEC,
@@ -835,6 +870,7 @@ export function createChartEditor(containerEl, options = {}) {
     audioReady: false,
     audioError: false,
     lastFramePerfMs: 0,
+    lastAutoScrollPerfMs: 0,
     lastAudioSyncMs: 0,
     prevTickTimeMs: 0,
     autoFollow: true,
@@ -894,6 +930,7 @@ export function createChartEditor(containerEl, options = {}) {
     overviewHeight: 54,
     hover: null, // { x, y, timeMs, snappedTimeMs, lane, hitNoteId, hitPart }
     interaction: null, // 当前拖拽动作
+    bpmFlagHotspots: [], // 可点击变速旗标热区 { x1, y1, x2, y2, timeMs }
     overviewDragging: false,
     overviewDragOffsetRatio: 0,
     needsRedraw: true
@@ -930,22 +967,38 @@ export function createChartEditor(containerEl, options = {}) {
   // ---------------------------------------------------------------------------
   // 数学与坐标换算
   // ---------------------------------------------------------------------------
+  function getTempoSegments() {
+    return buildTempoSegments(state.chart.bpm, state.chart.offsetMs, state.chart.bpmChanges);
+  }
+
+  function getBeatMsAt(timeMs = state.currentTimeMs) {
+    const seg = getTempoSegmentAt(getTempoSegments(), timeMs);
+    return seg ? seg.beatMs : 60000 / clampNumber(state.chart.bpm, MIN_BPM, MAX_BPM, 120);
+  }
+
+  function getStepMsAt(timeMs = state.currentTimeMs) {
+    return getBeatMsAt(timeMs) / state.division;
+  }
+
   function getBeatMs() {
-    const bpm = clampNumber(state.chart.bpm, 30, 320, 120);
-    return 60000 / bpm;
+    return getBeatMsAt(state.currentTimeMs);
   }
 
   function getStepMs() {
-    return getBeatMs() / state.division;
+    return getStepMsAt(state.currentTimeMs);
   }
 
   function snapTimeMs(rawMs, forceSnap = state.snapEnabled) {
     const clamped = clampNumber(rawMs, 0, state.totalDurationMs, 0);
     if (!forceSnap) return Math.round(clamped);
-    const step = getStepMs();
-    const offset = Number(state.chart.offsetMs) || 0;
-    const index = Math.round((clamped - offset) / step);
-    return Math.round(clampNumber(offset + index * step, 0, state.totalDurationMs, 0));
+    return snapTimeToTempoGrid(clamped, {
+      bpm: state.chart.bpm,
+      offsetMs: state.chart.offsetMs,
+      bpmChanges: state.chart.bpmChanges,
+      division: state.division,
+      minMs: 0,
+      maxMs: state.totalDurationMs
+    });
   }
 
   function getTimelineWidth() {
@@ -1001,6 +1054,9 @@ export function createChartEditor(containerEl, options = {}) {
       const end = n.type === "hold" ? n.timeMs + n.durationMs : n.timeMs;
       if (end > maxNoteEnd) maxNoteEnd = end;
     }
+    for (const c of state.chart.bpmChanges || []) {
+      if (c.timeMs > maxNoteEnd) maxNoteEnd = c.timeMs;
+    }
     const base = Math.max(songDur, audioDur, waveDur, maxNoteEnd + 4000, 15000);
     return Math.ceil(base);
   }
@@ -1022,7 +1078,8 @@ export function createChartEditor(containerEl, options = {}) {
       bpm: state.chart.bpm,
       offsetMs: state.chart.offsetMs,
       noteSpeed: state.chart.noteSpeed,
-      notes: deepCloneNotes(state.chart.notes)
+      notes: deepCloneNotes(state.chart.notes),
+      bpmChanges: deepCloneBpmChanges(state.chart.bpmChanges)
     };
   }
 
@@ -1036,6 +1093,7 @@ export function createChartEditor(containerEl, options = {}) {
     state.chart.offsetMs = snap.offsetMs;
     state.chart.noteSpeed = snap.noteSpeed;
     state.chart.notes = sortNotesInPlace(deepCloneNotes(snap.notes));
+    state.chart.bpmChanges = deepCloneBpmChanges(snap.bpmChanges);
 
     // 保留仍然存在的选中 ID
     const validIds = new Set(state.chart.notes.map((n) => n.id));
@@ -1070,6 +1128,7 @@ export function createChartEditor(containerEl, options = {}) {
     sortNotesInPlace(state.chart.notes);
     pushUndoSnapshot(before);
     recomputeDerivedState();
+    syncMetaInputs();
     syncNoteInspector();
     if (markDirty) {
       setDirty(state.currentRevision !== state.savedRevision);
@@ -1194,6 +1253,32 @@ export function createChartEditor(containerEl, options = {}) {
     }
   }
 
+  function syncBpmChangesList() {
+    if (!els.bpmChangesEmpty || !els.bpmChangesList) return;
+    const changes = state.chart.bpmChanges || [];
+    if (changes.length === 0) {
+      els.bpmChangesEmpty.hidden = false;
+      els.bpmChangesList.hidden = true;
+      els.bpmChangesList.innerHTML = "";
+      return;
+    }
+
+    els.bpmChangesEmpty.hidden = true;
+    els.bpmChangesList.hidden = false;
+    els.bpmChangesList.innerHTML = changes
+      .map(
+        (c, idx) => `
+          <div class="pe-bpm-change-row" data-bpm-index="${idx}">
+            <button type="button" class="pe-btn pe-btn-ghost pe-btn-sm pe-bpm-jump-btn" data-bpm-jump="${idx}" title="跳转至此变速节点">${formatTimeMs(c.timeMs)}</button>
+            <input type="number" class="pe-input pe-bpm-input" data-bpm-field="timeMs" data-bpm-index="${idx}" min="0" max="3600000" step="1" value="${Math.round(c.timeMs)}" aria-label="变速时间" />
+            <input type="number" class="pe-input pe-bpm-input" data-bpm-field="bpm" data-bpm-index="${idx}" min="${MIN_BPM}" max="${MAX_BPM}" step="0.1" value="${c.bpm}" aria-label="变速 BPM" />
+            <button type="button" class="pe-btn pe-btn-danger pe-btn-sm pe-bpm-del-btn" data-bpm-del="${idx}" title="删除变速节点" aria-label="删除变速节点">×</button>
+          </div>
+        `
+      )
+      .join("");
+  }
+
   function syncMetaInputs() {
     fieldInputs.name.value = state.chart.name;
     fieldInputs.difficulty.value = VALID_DIFFICULTIES.includes(state.chart.difficulty)
@@ -1210,6 +1295,7 @@ export function createChartEditor(containerEl, options = {}) {
     const songArtist = state.song?.artist || "未知艺术家";
     els.songTitle.textContent = songTitle;
     els.songSubtitle.textContent = `${songArtist} · ${state.chart.name} · ${DIFFICULTY_LABELS[state.chart.difficulty] || state.chart.difficulty} Lv.${state.chart.level}`;
+    syncBpmChangesList();
   }
 
   function syncNoteInspector() {
@@ -1239,6 +1325,9 @@ export function createChartEditor(containerEl, options = {}) {
       const isHold = note.type === "hold";
       els.noteDurationWrap.hidden = !isHold;
       noteInputs.durationMs.value = String(isHold ? Math.round(note.durationMs) : MIN_HOLD_DURATION_MS);
+      if (els.completeDualBtn) {
+        els.completeDualBtn.disabled = state.dualIds.has(note.id);
+      }
       return;
     }
 
@@ -1375,6 +1464,51 @@ export function createChartEditor(containerEl, options = {}) {
     return false;
   }
 
+  function hasOffsetWheelBpmChangesChanged(origChanges, currentChanges) {
+    if (!Array.isArray(origChanges) || !Array.isArray(currentChanges)) return false;
+    if (origChanges.length !== currentChanges.length) return true;
+    for (let i = 0; i < origChanges.length; i++) {
+      if (origChanges[i].timeMs !== currentChanges[i].timeMs || origChanges[i].bpm !== currentChanges[i].bpm) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function shiftNotesAndBpmChanges(origNotes, origBpmChanges, appliedDelta) {
+    const maxTime = Math.max(state.totalDurationMs, 3600000);
+    const origById = new Map(origNotes.map((n) => [n.id, n]));
+    for (const n of state.chart.notes) {
+      const orig = origById.get(n.id);
+      if (!orig) continue;
+      if (n.type === "hold") {
+        const dur = Math.max(MIN_HOLD_DURATION_MS, Math.round(orig.durationMs));
+        const maxStart = Math.max(0, maxTime - dur);
+        n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDelta, 0, maxStart, 0));
+        n.durationMs = dur;
+      } else {
+        n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDelta, 0, maxTime, 0));
+      }
+    }
+
+    if (Array.isArray(origBpmChanges)) {
+      const shifted = origBpmChanges.map((c) => ({
+        timeMs: Math.round(clampNumber(c.timeMs + appliedDelta, 0, maxTime, 0)),
+        bpm: c.bpm
+      }));
+      shifted.sort((a, b) => a.timeMs - b.timeMs);
+      const deduped = [];
+      for (const item of shifted) {
+        if (deduped.length > 0 && deduped[deduped.length - 1].timeMs === item.timeMs) {
+          deduped[deduped.length - 1] = item;
+        } else {
+          deduped.push(item);
+        }
+      }
+      state.chart.bpmChanges = deduped;
+    }
+  }
+
   function flushOffsetWheelSession({ commit = true } = {}) {
     const session = state.offsetWheelSession;
     if (!session) return;
@@ -1384,7 +1518,8 @@ export function createChartEditor(containerEl, options = {}) {
     if (!commit) return;
     const offsetChanged = state.chart.offsetMs !== session.origOffsetMs;
     const notesChanged = hasOffsetWheelNotesChanged(session.origNotes, state.chart.notes);
-    if (offsetChanged || notesChanged) {
+    const bpmChangesChanged = hasOffsetWheelBpmChangesChanged(session.origBpmChanges, state.chart.bpmChanges);
+    if (offsetChanged || notesChanged || bpmChangesChanged) {
       pushUndoSnapshot(session.preSnapshot);
       setDirty(state.currentRevision !== state.savedRevision);
       updateHistoryButtons();
@@ -1403,20 +1538,13 @@ export function createChartEditor(containerEl, options = {}) {
       return false;
     }
 
+    const origNotes = deepCloneNotes(state.chart.notes);
+    const origBpmChanges = deepCloneBpmChanges(state.chart.bpmChanges);
+
     const runMutation = () => {
       state.chart.offsetMs = clampedOffset;
-      if (shiftNotes && state.chart.notes.length > 0) {
-        const maxTime = Math.max(state.totalDurationMs, 3600000);
-        for (const n of state.chart.notes) {
-          if (n.type === "hold") {
-            const dur = Math.max(MIN_HOLD_DURATION_MS, Math.round(n.durationMs));
-            const maxStart = Math.max(0, maxTime - dur);
-            n.timeMs = Math.round(clampNumber(n.timeMs + delta, 0, maxStart, 0));
-            n.durationMs = dur;
-          } else {
-            n.timeMs = Math.round(clampNumber(n.timeMs + delta, 0, maxTime, 0));
-          }
-        }
+      if (shiftNotes && (origNotes.length > 0 || origBpmChanges.length > 0)) {
+        shiftNotesAndBpmChanges(origNotes, origBpmChanges, delta);
       }
       return true;
     };
@@ -1531,7 +1659,7 @@ export function createChartEditor(containerEl, options = {}) {
     els.timeReadout.textContent = `${formatTimeMs(state.currentTimeMs)} / ${formatTimeMs(state.totalDurationMs)}`;
   }
 
-  function seekTo(timeMs, { centerView = false } = {}) {
+  function seekTo(timeMs, { centerView = false, preserveView = false } = {}) {
     const clamped = clampNumber(timeMs, 0, state.totalDurationMs, 0);
 
     // 若实时录谱中有按住的音符且向回跳转，先结算再跳转，避免污染起点与时长
@@ -1583,7 +1711,7 @@ export function createChartEditor(containerEl, options = {}) {
     const visibleMs = getVisibleDurationMs();
     if (centerView) {
       state.viewStartMs = clampViewStart(clamped - visibleMs * 0.25);
-    } else if (clamped < state.viewStartMs || clamped > state.viewStartMs + visibleMs * 0.92) {
+    } else if (!preserveView && (clamped < state.viewStartMs || clamped > state.viewStartMs + visibleMs * 0.92)) {
       state.viewStartMs = clampViewStart(clamped - visibleMs * 0.2);
     }
 
@@ -1697,15 +1825,11 @@ export function createChartEditor(containerEl, options = {}) {
   function triggerAudioCues(fromMs, toMs) {
     if (toMs <= fromMs || toMs - fromMs > 250) return;
 
-    // 节拍器强弱拍触发
+    // 节拍器强弱拍触发（支持多段变速边界）
     if (state.metronomeEnabled && soundFx?.playMetronome) {
-      const beatMs = getBeatMs();
-      const offset = Number(state.chart.offsetMs) || 0;
-      const prevBeat = Math.floor((fromMs - offset) / beatMs);
-      const currBeat = Math.floor((toMs - offset) / beatMs);
-      if (currBeat > prevBeat && currBeat >= 0) {
-        const isAccent = ((currBeat % 4) + 4) % 4 === 0;
-        soundFx.playMetronome(isAccent);
+      const beats = collectTempoBeatsInRange(getTempoSegments(), fromMs, toMs);
+      for (const beat of beats) {
+        soundFx.playMetronome(beat.isAccent);
       }
     }
 
@@ -1921,6 +2045,99 @@ export function createChartEditor(containerEl, options = {}) {
     showToast("已将选中音符对齐至当前节拍网格", "info");
   }
 
+  function completeDualNote() {
+    if (state.selectedIds.size !== 1) return;
+    const id = Array.from(state.selectedIds)[0];
+    const source = state.chart.notes.find((n) => n.id === id);
+    if (!source || state.dualIds.has(source.id)) return;
+
+    const targetLane = source.lane === "upper" ? "lower" : "upper";
+    const newId = uid(source.type === "hold" ? "h" : "n");
+    commitMutation(() => {
+      state.chart.notes.push({
+        id: newId,
+        lane: targetLane,
+        type: source.type,
+        timeMs: source.timeMs,
+        durationMs: source.type === "hold" ? source.durationMs : 0
+      });
+      state.selectedIds = new Set([source.id, newId]);
+      return true;
+    });
+    soundFx?.playHit?.(targetLane, "perfect", true);
+    showToast("已补齐对轨双押音符", "success");
+  }
+
+  function addBpmChangeAtPlayhead() {
+    const timeMs = Math.round(clampNumber(state.currentTimeMs, 0, Math.min(3600000, state.totalDurationMs), 0));
+    const currentChanges = state.chart.bpmChanges || [];
+    if (currentChanges.length >= MAX_BPM_CHANGES) {
+      showToast(`变速节点数量已达上限（${MAX_BPM_CHANGES} 个）`, "warn");
+      return;
+    }
+    if (currentChanges.some((c) => c.timeMs === timeMs)) {
+      showToast("该时间点已存在变速节点", "warn");
+      return;
+    }
+    const seg = getTempoSegmentAt(getTempoSegments(), timeMs);
+    const bpm = Number(clampNumber(seg?.bpm ?? state.chart.bpm, MIN_BPM, MAX_BPM, 120).toFixed(2));
+    commitMutation(() => {
+      state.chart.bpmChanges = deepCloneBpmChanges([...currentChanges, { timeMs, bpm }]);
+      return true;
+    });
+    showToast(`已在 ${formatTimeMs(timeMs)} 添加 ${bpm} BPM 变速节点`, "success");
+  }
+
+  function updateBpmChange(index, patch) {
+    const currentChanges = deepCloneBpmChanges(state.chart.bpmChanges);
+    const target = currentChanges[index];
+    if (!target) return false;
+
+    const nextTimeMs =
+      patch.timeMs !== undefined
+        ? Math.round(clampNumber(patch.timeMs, 0, 3600000, target.timeMs))
+        : target.timeMs;
+    const nextBpm =
+      patch.bpm !== undefined
+        ? Number(clampNumber(patch.bpm, MIN_BPM, MAX_BPM, target.bpm).toFixed(2))
+        : target.bpm;
+
+    if (nextTimeMs === target.timeMs && nextBpm === target.bpm) {
+      syncBpmChangesList();
+      return false;
+    }
+    if (
+      patch.timeMs !== undefined &&
+      currentChanges.some((c, i) => i !== index && c.timeMs === nextTimeMs)
+    ) {
+      showToast("该时间点已存在变速节点", "warn");
+      syncBpmChangesList();
+      return false;
+    }
+
+    commitMutation(() => {
+      const nextList = deepCloneBpmChanges(state.chart.bpmChanges);
+      if (!nextList[index]) return false;
+      nextList[index].timeMs = nextTimeMs;
+      nextList[index].bpm = nextBpm;
+      state.chart.bpmChanges = deepCloneBpmChanges(nextList);
+      return true;
+    });
+    return true;
+  }
+
+  function deleteBpmChange(index) {
+    const currentChanges = state.chart.bpmChanges || [];
+    if (index < 0 || index >= currentChanges.length) return;
+    commitMutation(() => {
+      const nextList = deepCloneBpmChanges(state.chart.bpmChanges);
+      nextList.splice(index, 1);
+      state.chart.bpmChanges = nextList;
+      return true;
+    });
+    showToast("已删除变速节点", "info");
+  }
+
   function autoFixConflicts() {
     if (state.conflictIds.size === 0) return;
     let fixedCount = 0;
@@ -2004,12 +2221,27 @@ export function createChartEditor(containerEl, options = {}) {
 
   function applyTapTempo() {
     if (!state.suggestedBpm) return;
+    const bpm = Number(clampNumber(state.suggestedBpm, MIN_BPM, MAX_BPM, 120).toFixed(2));
+    const seg = getTempoSegmentAt(getTempoSegments(), state.currentTimeMs);
+    if (seg && !seg.isBase && seg.changeIndex >= 0) {
+      commitMutation(() => {
+        const nextChanges = deepCloneBpmChanges(state.chart.bpmChanges);
+        if (!nextChanges[seg.changeIndex]) return false;
+        nextChanges[seg.changeIndex].bpm = bpm;
+        state.chart.bpmChanges = nextChanges;
+        return true;
+      });
+      syncMetaInputs();
+      showToast(`已将当前段落 BPM 更新为 ${bpm}`, "success");
+      return;
+    }
+
     commitMutation(() => {
-      state.chart.bpm = state.suggestedBpm;
+      state.chart.bpm = bpm;
       return true;
     });
     syncMetaInputs();
-    showToast(`已将谱面 BPM 更新为 ${state.suggestedBpm}`, "success");
+    showToast(`已将谱面 BPM 更新为 ${bpm}`, "success");
   }
 
   // ---------------------------------------------------------------------------
@@ -2028,7 +2260,8 @@ export function createChartEditor(containerEl, options = {}) {
       offsetMs: Math.round(clampNumber(state.chart.offsetMs, -10000, 10000, 0)),
       noteSpeed: Number(clampNumber(state.chart.noteSpeed, 0.5, 2.5, 1.0).toFixed(2)),
       version: CHART_VERSION,
-      notes: notesCopy
+      notes: notesCopy,
+      bpmChanges: deepCloneBpmChanges(state.chart.bpmChanges)
     };
   }
 
@@ -2042,6 +2275,11 @@ export function createChartEditor(containerEl, options = {}) {
       if (state.firstConflictTimeMs !== null) {
         seekTo(state.firstConflictTimeMs, { centerView: true });
       }
+      return false;
+    }
+    const bpmCheck = validateBpmChanges(draft.bpmChanges);
+    if (!bpmCheck.valid) {
+      showToast(bpmCheck.errors[0] || "变速节点存在异常，请检查后重试", "error");
       return false;
     }
 
@@ -2137,6 +2375,8 @@ export function createChartEditor(containerEl, options = {}) {
 
   function applyImportedChartData(rawChart, { syncId = false, markDirty = true } = {}) {
     const check = validateNotes(rawChart.notes || []);
+    const bpmCheck = validateBpmChanges(rawChart.bpmChanges);
+    const nextBpmChanges = bpmCheck.valid ? deepCloneBpmChanges(bpmCheck.bpmChanges) : [];
     if (syncId && rawChart.id) {
       flushOffsetWheelSession({ commit: false });
       state.chart.id = rawChart.id;
@@ -2156,6 +2396,7 @@ export function createChartEditor(containerEl, options = {}) {
       if (Number.isFinite(Number(rawChart.offsetMs))) state.chart.offsetMs = Math.round(clampNumber(rawChart.offsetMs, -10000, 10000, 0));
       if (Number.isFinite(Number(rawChart.noteSpeed))) state.chart.noteSpeed = Number(clampNumber(rawChart.noteSpeed, 0.5, 2.5, 1.0).toFixed(2));
       state.chart.notes = deepCloneNotes(check.notes);
+      state.chart.bpmChanges = nextBpmChanges;
       state.selectedIds.clear();
       recomputeDerivedState();
       syncMetaInputs();
@@ -2176,6 +2417,7 @@ export function createChartEditor(containerEl, options = {}) {
         if (Number.isFinite(Number(rawChart.offsetMs))) state.chart.offsetMs = Math.round(clampNumber(rawChart.offsetMs, -10000, 10000, 0));
         if (Number.isFinite(Number(rawChart.noteSpeed))) state.chart.noteSpeed = Number(clampNumber(rawChart.noteSpeed, 0.5, 2.5, 1.0).toFixed(2));
         state.chart.notes = deepCloneNotes(check.notes);
+        state.chart.bpmChanges = nextBpmChanges;
         state.selectedIds.clear();
         return true;
       },
@@ -2276,16 +2518,116 @@ export function createChartEditor(containerEl, options = {}) {
     ctx.closePath();
   }
 
+  function drawDualChordBeam(ctx, xUp, yUp, xDown, yDown, { ghost = false } = {}) {
+    ctx.save();
+    if (ghost) ctx.globalAlpha = 0.6;
+
+    // 深色暗底描边
+    ctx.strokeStyle = "rgba(24, 15, 40, 0.65)";
+    ctx.lineWidth = 8.5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(xUp, yUp);
+    ctx.lineTo(xDown, yDown);
+    ctx.stroke();
+
+    // 外层辉金光晕
+    ctx.strokeStyle = "rgba(255, 207, 102, 0.42)";
+    ctx.lineWidth = 5.5;
+    ctx.beginPath();
+    ctx.moveTo(xUp, yUp);
+    ctx.lineTo(xDown, yDown);
+    ctx.stroke();
+
+    // 核心辉金共振光柱
+    const grad = ctx.createLinearGradient(xUp, yUp, xDown, yDown);
+    grad.addColorStop(0, "#ffad5c");
+    grad.addColorStop(0.25, "#ffe78a");
+    grad.addColorStop(0.5, "#ffffff");
+    grad.addColorStop(0.75, "#ffe78a");
+    grad.addColorStop(1, "#5ff5ea");
+
+    ctx.shadowColor = "rgba(255, 226, 122, 0.85)";
+    ctx.shadowBlur = ghost ? 5 : 10;
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(xUp, yUp);
+    ctx.lineTo(xDown, yDown);
+    ctx.stroke();
+
+    // 中点八芒星徽
+    const mx = (xUp + xDown) * 0.5;
+    const my = (yUp + yDown) * 0.5;
+    ctx.shadowBlur = 0;
+
+    ctx.beginPath();
+    ctx.arc(mx, my, 8.5, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(26, 16, 43, 0.78)";
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(mx, my, 6.8, 0, Math.PI * 2);
+    ctx.strokeStyle = "rgba(255, 229, 140, 0.92)";
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const angle = (i * Math.PI) / 4;
+      const r = i % 2 === 0 ? 7.5 : 4.6;
+      const sx = mx + Math.sin(angle) * r;
+      const sy = my - Math.cos(angle) * r;
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+      const midAngle = angle + Math.PI / 8;
+      ctx.lineTo(mx + Math.sin(midAngle) * 2.2, my - Math.cos(midAngle) * 2.2);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "#fffce0";
+    ctx.strokeStyle = "#ffb84d";
+    ctx.lineWidth = 0.9;
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   function drawUpperCrystal(ctx, x, y, radius, { selected = false, dual = false, ghost = false, conflict = false } = {}) {
     ctx.save();
     ctx.translate(x, y);
     if (ghost) ctx.globalAlpha = 0.45;
 
-    if (dual && !ghost) {
+    if (dual) {
+      // 双押深色对比底环
       ctx.beginPath();
-      ctx.arc(0, 0, radius + 6, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(255, 226, 122, 0.82)";
+      ctx.arc(0, 0, radius + 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(29, 14, 41, 0.58)";
+      ctx.fill();
+
+      // 向下辉金星棘指向对轨搭档
+      ctx.beginPath();
+      ctx.moveTo(-4.5, radius + 2.5);
+      ctx.lineTo(4.5, radius + 2.5);
+      ctx.lineTo(0, radius + 10.5);
+      ctx.closePath();
+      ctx.fillStyle = "#ffe58c";
+      ctx.strokeStyle = "#1d0e29";
+      ctx.lineWidth = 1;
+      ctx.fill();
+      ctx.stroke();
+
+      // 双层辉金冠环
+      ctx.beginPath();
+      ctx.arc(0, 0, radius + 5.8, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255, 224, 118, 0.94)";
       ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, radius + 3.4, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255, 248, 212, 0.85)";
+      ctx.lineWidth = 1.1;
       ctx.stroke();
     }
 
@@ -2345,11 +2687,36 @@ export function createChartEditor(containerEl, options = {}) {
     ctx.translate(x, y);
     if (ghost) ctx.globalAlpha = 0.45;
 
-    if (dual && !ghost) {
+    if (dual) {
+      // 双押深色对比底环
       ctx.beginPath();
-      ctx.arc(0, 0, radius + 6, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(255, 226, 122, 0.82)";
+      ctx.arc(0, 0, radius + 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(8, 23, 41, 0.62)";
+      ctx.fill();
+
+      // 向上辉金星棘指向对轨搭档
+      ctx.beginPath();
+      ctx.moveTo(-4.5, -(radius + 2.5));
+      ctx.lineTo(4.5, -(radius + 2.5));
+      ctx.lineTo(0, -(radius + 10.5));
+      ctx.closePath();
+      ctx.fillStyle = "#ffe58c";
+      ctx.strokeStyle = "#081729";
+      ctx.lineWidth = 1;
+      ctx.fill();
+      ctx.stroke();
+
+      // 双层辉金冠环
+      ctx.beginPath();
+      ctx.arc(0, 0, radius + 5.8, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255, 224, 118, 0.94)";
       ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, 0, radius + 3.4, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255, 248, 212, 0.85)";
+      ctx.lineWidth = 1.1;
       ctx.stroke();
     }
 
@@ -2512,11 +2879,10 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function drawBeatGridAndRuler(ctx, g, visibleStartMs, visibleEndMs) {
-    const beatMs = getBeatMs();
     const div = state.division;
-    const stepMs = beatMs / div;
     const offset = Number(state.chart.offsetMs) || 0;
-    const pxPerStep = (stepMs / 1000) * state.pxPerSec;
+    const segments = getTempoSegments();
+    state.bpmFlagHotspots = [];
 
     // 标尺底板
     const rulerGrad = ctx.createLinearGradient(0, 0, 0, RULER_HEIGHT);
@@ -2525,67 +2891,133 @@ export function createChartEditor(containerEl, options = {}) {
     ctx.fillStyle = rulerGrad;
     ctx.fillRect(LANE_GUTTER_WIDTH, 0, state.mainWidth - LANE_GUTTER_WIDTH, RULER_HEIGHT);
 
-    // 计算当前视口内的细分线范围
-    const firstStepIdx = Math.floor((visibleStartMs - offset) / stepMs) - 1;
-    const lastStepIdx = Math.ceil((visibleEndMs - offset) / stepMs) + 1;
-    const showSubSteps = pxPerStep >= 8;
-    const showHalfSteps = (beatMs / 2 / 1000) * state.pxPerSec >= 10;
-
     ctx.save();
     ctx.beginPath();
     ctx.rect(LANE_GUTTER_WIDTH, 0, state.mainWidth - LANE_GUTTER_WIDTH, state.mainHeight);
     ctx.clip();
 
-    for (let idx = firstStepIdx; idx <= lastStepIdx; idx++) {
-      const t = offset + idx * stepMs;
-      if (t < -1) continue;
-      const x = Math.round(timeToX(t)) + 0.5;
-      if (x < LANE_GUTTER_WIDTH - 2 || x > state.mainWidth + 2) continue;
+    let cumulativeMeasureOffset = 0;
+    for (const seg of segments) {
+      const beatMs = seg.beatMs;
+      const stepMs = beatMs / div;
+      const segAnchor = seg.anchorMs;
+      const pxPerStep = (stepMs / 1000) * state.pxPerSec;
+      const showSubSteps = pxPerStep >= 8;
+      const showHalfSteps = (beatMs / 2 / 1000) * state.pxPerSec >= 10;
 
-      const modDiv = ((idx % div) + div) % div;
-      const isBeat = modDiv === 0;
-      const beatIndex = Math.round(idx / div);
-      const isMeasure = isBeat && ((beatIndex % 4) + 4) % 4 === 0;
+      const rangeStart = Math.max(seg.startMs, visibleStartMs - stepMs);
+      const rangeEnd = Math.min(seg.endMs, visibleEndMs + stepMs);
 
-      if (isMeasure) {
-        const measureNo = Math.floor(beatIndex / 4) + 1;
-        ctx.strokeStyle = "rgba(255, 224, 158, 0.42)";
-        ctx.lineWidth = 1.25;
+      if (rangeEnd >= rangeStart) {
+        const firstStepIdx = Math.floor((rangeStart - segAnchor) / stepMs) - 1;
+        const lastStepIdx = Math.ceil((rangeEnd - segAnchor) / stepMs) + 1;
+
+        for (let idx = firstStepIdx; idx <= lastStepIdx; idx++) {
+          const t = segAnchor + idx * stepMs;
+          if (t < -1) continue;
+          if (t < seg.startMs - 0.5 || t >= seg.endMs - 0.5) continue;
+          const x = Math.round(timeToX(t)) + 0.5;
+          if (x < LANE_GUTTER_WIDTH - 2 || x > state.mainWidth + 2) continue;
+
+          const modDiv = ((idx % div) + div) % div;
+          const isBeat = modDiv === 0;
+          const beatIndex = Math.round(idx / div);
+          const isMeasure = isBeat && ((beatIndex % 4) + 4) % 4 === 0;
+
+          if (isMeasure) {
+            const measureNo = cumulativeMeasureOffset + Math.floor(beatIndex / 4) + 1;
+            ctx.strokeStyle = "rgba(255, 224, 158, 0.42)";
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.moveTo(x, RULER_HEIGHT - 12);
+            ctx.lineTo(x, state.mainHeight);
+            ctx.stroke();
+
+            // 小节号与时间刻度
+            ctx.fillStyle = "#ffe0a3";
+            ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+            ctx.fillText(`#${measureNo}`, x + 4, 13);
+
+            ctx.fillStyle = "rgba(196, 211, 240, 0.72)";
+            ctx.font = "500 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+            ctx.fillText(formatTimeMs(t, false), x + 4, 27);
+          } else if (isBeat) {
+            ctx.strokeStyle = "rgba(176, 198, 242, 0.24)";
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x, RULER_HEIGHT - 6);
+            ctx.lineTo(x, state.mainHeight);
+            ctx.stroke();
+          } else {
+            const isHalf = div % 2 === 0 && modDiv === div / 2;
+            if (!showSubSteps && !(isHalf && showHalfSteps)) continue;
+
+            let color = "rgba(138, 162, 214, 0.12)";
+            if (isHalf) color = "rgba(46, 230, 214, 0.20)";
+            else if (div % 3 === 0) color = "rgba(192, 132, 252, 0.18)";
+            else if (div % 4 === 0 && modDiv % (div / 4) === 0) color = "rgba(255, 146, 92, 0.18)";
+
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x, RULER_HEIGHT);
+            ctx.lineTo(x, state.mainHeight);
+            ctx.stroke();
+          }
+        }
+      }
+
+      if (Number.isFinite(seg.endMs)) {
+        const spanBeats = Math.max(0, (seg.endMs - segAnchor) / beatMs);
+        cumulativeMeasureOffset += Math.max(1, Math.ceil(spanBeats / 4));
+      }
+    }
+
+    // 多段变速节点纵贯虚线与标尺旗标
+    for (const change of state.chart.bpmChanges || []) {
+      const cx = Math.round(timeToX(change.timeMs)) + 0.5;
+      if (cx < LANE_GUTTER_WIDTH - 60 || cx > state.mainWidth + 60) continue;
+
+      if (cx >= LANE_GUTTER_WIDTH - 2 && cx <= state.mainWidth + 2) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(255, 168, 92, 0.72)";
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([5, 4]);
         ctx.beginPath();
-        ctx.moveTo(x, RULER_HEIGHT - 12);
-        ctx.lineTo(x, state.mainHeight);
+        ctx.moveTo(cx, RULER_HEIGHT);
+        ctx.lineTo(cx, state.mainHeight);
         ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
 
-        // 小节号与时间刻度
-        ctx.fillStyle = "#ffe0a3";
-        ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-        ctx.fillText(`#${measureNo}`, x + 4, 13);
+      const flagLabel = `${change.bpm} BPM`;
+      ctx.font = "700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const labelW = ctx.measureText(flagLabel).width;
+      const pillW = Math.ceil(labelW + 14);
+      const pillH = 18;
+      const pillX = Math.round(cx + 3);
+      const pillY = 4;
 
-        ctx.fillStyle = "rgba(196, 211, 240, 0.72)";
-        ctx.font = "500 10px ui-monospace, SFMono-Regular, Menlo, monospace";
-        ctx.fillText(formatTimeMs(t, false), x + 4, 27);
-      } else if (isBeat) {
-        ctx.strokeStyle = "rgba(176, 198, 242, 0.24)";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(x, RULER_HEIGHT - 6);
-        ctx.lineTo(x, state.mainHeight);
+      if (pillX + pillW >= LANE_GUTTER_WIDTH && pillX <= state.mainWidth) {
+        ctx.save();
+        drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 6);
+        ctx.fillStyle = "rgba(42, 24, 18, 0.92)";
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255, 168, 92, 0.88)";
+        ctx.lineWidth = 1.2;
         ctx.stroke();
-      } else {
-        const isHalf = div % 2 === 0 && modDiv === div / 2;
-        if (!showSubSteps && !(isHalf && showHalfSteps)) continue;
+        ctx.fillStyle = "#ffc785";
+        ctx.fillText(flagLabel, pillX + 7, pillY + 12.5);
+        ctx.restore();
 
-        let color = "rgba(138, 162, 214, 0.12)";
-        if (isHalf) color = "rgba(46, 230, 214, 0.20)";
-        else if (div % 3 === 0) color = "rgba(192, 132, 252, 0.18)";
-        else if (div % 4 === 0 && modDiv % (div / 4) === 0) color = "rgba(255, 146, 92, 0.18)";
-
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(x, RULER_HEIGHT);
-        ctx.lineTo(x, state.mainHeight);
-        ctx.stroke();
+        state.bpmFlagHotspots.push({
+          x1: Math.max(LANE_GUTTER_WIDTH, pillX),
+          y1: pillY,
+          x2: Math.min(state.mainWidth, pillX + pillW),
+          y2: pillY + pillH,
+          timeMs: change.timeMs
+        });
       }
     }
 
@@ -2761,38 +3193,12 @@ export function createChartEditor(containerEl, options = {}) {
     ctx.rect(LANE_GUTTER_WIDTH, g.trackTop, w - LANE_GUTTER_WIDTH, g.trackHeight);
     ctx.clip();
 
-    // 4a. 双押金色星弦连线
+    // 4a. 双押辉金共振光柱连线
     for (const pair of state.dualPairs) {
       if (pair.timeMs < visibleStartMs - 100 || pair.timeMs > visibleEndMs + 100) continue;
       const xUp = timeToX(pair.upper.timeMs);
       const xDown = timeToX(pair.lower.timeMs);
-      const grad = ctx.createLinearGradient(xUp, g.upperCenterY, xDown, g.lowerCenterY);
-      grad.addColorStop(0, "rgba(255, 208, 107, 0.85)");
-      grad.addColorStop(0.5, "rgba(255, 240, 178, 0.98)");
-      grad.addColorStop(1, "rgba(164, 255, 244, 0.85)");
-
-      ctx.save();
-      ctx.shadowColor = "rgba(255, 226, 122, 0.8)";
-      ctx.shadowBlur = 10;
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(xUp, g.upperCenterY);
-      ctx.lineTo(xDown, g.lowerCenterY);
-      ctx.stroke();
-
-      // 中点星芒节点
-      const mx = (xUp + xDown) * 0.5;
-      const my = (g.upperCenterY + g.lowerCenterY) * 0.5;
-      ctx.fillStyle = "#fff5cc";
-      ctx.beginPath();
-      ctx.moveTo(mx, my - 5);
-      ctx.lineTo(mx + 4, my);
-      ctx.lineTo(mx, my + 5);
-      ctx.lineTo(mx - 4, my);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
+      drawDualChordBeam(ctx, xUp, g.upperCenterY, xDown, g.lowerCenterY);
     }
 
     // 4b. 长按丝带（先画丝带再画音符头，层次分明）
@@ -2828,7 +3234,7 @@ export function createChartEditor(containerEl, options = {}) {
       }
     }
 
-    // 4d. 正在拉绘的新长按预览
+    // 4d. 正在拉绘的新长按 / 双轨长按预览
     if (state.interaction?.type === "create-hold") {
       const { lane, startMs, endMs } = state.interaction;
       const cy = lane === "upper" ? g.upperCenterY : g.lowerCenterY;
@@ -2847,6 +3253,33 @@ export function createChartEditor(containerEl, options = {}) {
       ctx.fillText(durText, x2 + 14, cy + 4);
     }
 
+    if (state.interaction?.type === "create-dual-hold") {
+      const { startMs, endMs, isDragging } = state.interaction;
+      const x1 = timeToX(startMs);
+      if (isDragging) {
+        const effectiveEnd = Math.max(startMs + MIN_HOLD_DURATION_MS, endMs);
+        const x2 = timeToX(effectiveEnd);
+        drawDualChordBeam(ctx, x1, g.upperCenterY, x1, g.lowerCenterY, { ghost: true });
+        drawHoldRibbon(ctx, x1, x2, g.upperCenterY, "upper", { ghost: true });
+        drawHoldRibbon(ctx, x1, x2, g.lowerCenterY, "lower", { ghost: true });
+        drawUpperCrystal(ctx, x1, g.upperCenterY, 11.5, { dual: true, ghost: true });
+        drawLowerOrb(ctx, x1, g.lowerCenterY, 11, { dual: true, ghost: true });
+
+        const durText = `${Math.round(effectiveEnd - startMs)} ms`;
+        const midY = (g.upperCenterY + g.lowerCenterY) * 0.5;
+        ctx.fillStyle = "rgba(12, 16, 32, 0.88)";
+        drawRoundedRect(ctx, x2 + 8, midY - 11, 58, 22, 6);
+        ctx.fill();
+        ctx.fillStyle = "#ffe0a3";
+        ctx.font = "600 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.fillText(durText, x2 + 14, midY + 4);
+      } else {
+        drawDualChordBeam(ctx, x1, g.upperCenterY, x1, g.lowerCenterY, { ghost: true });
+        drawUpperCrystal(ctx, x1, g.upperCenterY, 11.5, { dual: true, ghost: true });
+        drawLowerOrb(ctx, x1, g.lowerCenterY, 11, { dual: true, ghost: true });
+      }
+    }
+
     // 4e. 实时录谱按住中的动态预览
     for (const lane of ["upper", "lower"]) {
       const rec = state.liveHoldMap[lane];
@@ -2861,26 +3294,48 @@ export function createChartEditor(containerEl, options = {}) {
       else drawLowerOrb(ctx, x1, cy, 12, { selected: true });
     }
 
-    // 4f. 悬停放置幽灵预览（单点 / 长按工具）
-    if (
-      !state.interaction &&
-      state.hover &&
-      state.hover.lane &&
-      !state.hover.hitNoteId &&
-      (state.tool === "tap" || state.tool === "hold")
-    ) {
+    // 4f. 悬停放置幽灵预览（单点 / 长按 / 双押 / 选择模式播放头吸附预视线）
+    if (!state.interaction && state.hover && state.hover.lane && !state.hover.hitNoteId) {
       const gx = timeToX(state.hover.snappedTimeMs);
-      const gy = state.hover.lane === "upper" ? g.upperCenterY : g.lowerCenterY;
-      if (state.hover.lane === "upper") drawUpperCrystal(ctx, gx, gy, 11, { ghost: true });
-      else drawLowerOrb(ctx, gx, gy, 10.5, { ghost: true });
+      if (state.tool === "tap" || state.tool === "hold") {
+        const gy = state.hover.lane === "upper" ? g.upperCenterY : g.lowerCenterY;
+        if (state.hover.lane === "upper") drawUpperCrystal(ctx, gx, gy, 11, { ghost: true });
+        else drawLowerOrb(ctx, gx, gy, 10.5, { ghost: true });
+      } else if (state.tool === "dual") {
+        drawDualChordBeam(ctx, gx, g.upperCenterY, gx, g.lowerCenterY, { ghost: true });
+        drawUpperCrystal(ctx, gx, g.upperCenterY, 11, { dual: true, ghost: true });
+        drawLowerOrb(ctx, gx, g.lowerCenterY, 10.5, { dual: true, ghost: true });
+      } else if (state.tool === "select" && !state.offsetDragMode) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(255, 214, 128, 0.55)";
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(gx, g.trackTop);
+        ctx.lineTo(gx, state.mainHeight);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = "rgba(255, 224, 150, 0.85)";
+        ctx.beginPath();
+        ctx.moveTo(gx, g.trackTop + 2);
+        ctx.lineTo(gx + 5, g.trackTop + 7);
+        ctx.lineTo(gx, g.trackTop + 12);
+        ctx.lineTo(gx - 5, g.trackTop + 7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
     }
 
-    // 4g. 框选矩形
-    if (state.interaction?.type === "marquee") {
-      const { startX, startY, curX, curY } = state.interaction;
-      const rx = Math.min(startX, curX);
+    // 4g. 框选矩形（基于时间轴毫秒，支持跨屏连续框选）
+    if (state.interaction?.type === "marquee" && state.interaction.dragged) {
+      const { startTimeMs, curTimeMs, startY, curY } = state.interaction;
+      const sx = timeToX(startTimeMs);
+      const cx = timeToX(curTimeMs);
+      const rx = Math.min(sx, cx);
       const ry = Math.min(startY, curY);
-      const rw = Math.abs(curX - startX);
+      const rw = Math.abs(cx - sx);
       const rh = Math.abs(curY - startY);
       ctx.fillStyle = "rgba(46, 230, 214, 0.14)";
       ctx.fillRect(rx, ry, rw, rh);
@@ -3018,12 +3473,172 @@ export function createChartEditor(containerEl, options = {}) {
     ctx.restore();
   }
 
+  function applyActiveDragAtPointer(inter, pointerX, pointerY) {
+    const clampedX = clampNumber(pointerX, LANE_GUTTER_WIDTH, state.mainWidth, LANE_GUTTER_WIDTH);
+    const rawTime = xToTime(clampedX);
+
+    if (inter.type === "scrub") {
+      seekTo(rawTime, { preserveView: true });
+      return;
+    }
+
+    if (inter.type === "resize-tail") {
+      const note = state.chart.notes.find((n) => n.id === inter.noteId);
+      if (!note) return;
+      const targetEnd = snapTimeMs(rawTime);
+      const nextDur = Math.max(MIN_HOLD_DURATION_MS, Math.round(targetEnd - note.timeMs));
+      if (nextDur !== note.durationMs) {
+        note.durationMs = nextDur;
+        inter.changed = true;
+        recomputeDerivedState();
+        syncNoteInspector();
+        state.needsRedraw = true;
+      }
+      return;
+    }
+
+    if (inter.type === "move-notes") {
+      if (!inter.moved) return;
+      const rawDeltaMs = rawTime - inter.startRawTimeMs;
+      const targetAnchorMs = snapTimeMs(inter.anchorOrigTimeMs + rawDeltaMs);
+      const minDeltaMs = -inter.minOrigTime;
+      const maxDeltaMs = Math.max(minDeltaMs, state.totalDurationMs - inter.maxOrigTime);
+      const appliedDeltaMs = Math.round(
+        clampNumber(targetAnchorMs - inter.anchorOrigTimeMs, minDeltaMs, maxDeltaMs, 0)
+      );
+      const targetLane = yToLane(pointerY);
+      const flipLane = Boolean(targetLane && targetLane !== inter.anchorOrigLane);
+
+      for (const n of state.chart.notes) {
+        const orig = inter.origins.get(n.id);
+        if (!orig) continue;
+        n.timeMs = Math.round(orig.timeMs + appliedDeltaMs);
+        if (inter.origins.size === 1 && targetLane) {
+          n.lane = targetLane;
+        } else if (flipLane) {
+          n.lane = orig.lane === "upper" ? "lower" : "upper";
+        } else {
+          n.lane = orig.lane;
+        }
+      }
+
+      recomputeDerivedState();
+      syncNoteInspector();
+      state.needsRedraw = true;
+      return;
+    }
+
+    if (inter.type === "create-hold") {
+      const targetEnd = snapTimeMs(rawTime);
+      inter.endMs = Math.max(inter.startMs + MIN_HOLD_DURATION_MS, targetEnd);
+      state.needsRedraw = true;
+      return;
+    }
+
+    if (inter.type === "create-dual-hold") {
+      if (inter.isDragging) {
+        const targetEnd = snapTimeMs(rawTime);
+        inter.endMs = Math.max(inter.startMs + MIN_HOLD_DURATION_MS, targetEnd);
+        state.needsRedraw = true;
+      }
+      return;
+    }
+
+    if (inter.type === "marquee") {
+      inter.curTimeMs = clampNumber(rawTime, 0, state.totalDurationMs, 0);
+      inter.curY = pointerY;
+      if (!inter.dragged) return;
+
+      const minTimeMs = Math.min(inter.startTimeMs, inter.curTimeMs);
+      const maxTimeMs = Math.max(inter.startTimeMs, inter.curTimeMs);
+      const minY = Math.min(inter.startY, inter.curY);
+      const maxY = Math.max(inter.startY, inter.curY);
+      const g = getLaneGeometry();
+
+      const nextSet = new Set(inter.baseSelection);
+      for (const n of state.chart.notes) {
+        const ny = n.lane === "upper" ? g.upperCenterY : g.lowerCenterY;
+        if (ny < minY - 12 || ny > maxY + 12) continue;
+        const nStart = n.timeMs;
+        const nEnd = n.type === "hold" ? n.timeMs + n.durationMs : n.timeMs;
+        if (nEnd >= minTimeMs && nStart <= maxTimeMs) {
+          nextSet.add(n.id);
+        }
+      }
+      state.selectedIds = nextSet;
+      syncNoteInspector();
+      state.needsRedraw = true;
+    }
+  }
+
+  function tickAutoScroll(nowPerfMs) {
+    const dtSec = state.lastAutoScrollPerfMs > 0
+      ? clampNumber((nowPerfMs - state.lastAutoScrollPerfMs) / 1000, 0.001, 0.05, 0.016)
+      : 0.016;
+    state.lastAutoScrollPerfMs = nowPerfMs;
+
+    const inter = state.interaction;
+    if (!inter) return;
+
+    const eligible =
+      inter.type === "scrub" ||
+      inter.type === "create-hold" ||
+      inter.type === "create-dual-hold" ||
+      inter.type === "resize-tail" ||
+      (inter.type === "marquee" && (inter.dragged || Math.hypot((inter.pointerX ?? inter.startX) - inter.startX, (inter.pointerY ?? inter.startY) - inter.startY) > 5)) ||
+      (inter.type === "move-notes" && inter.moved);
+
+    if (!eligible || typeof inter.pointerX !== "number") return;
+
+    const rightEdge = state.mainWidth - EDGE_ZONE_PX;
+    const leftEdge = LANE_GUTTER_WIDTH + EDGE_ZONE_PX;
+    const overRight = inter.pointerX - rightEdge;
+    const overLeft = leftEdge - inter.pointerX;
+
+    let dir = 0;
+    let over = 0;
+    if (overRight > 0) {
+      dir = 1;
+      over = overRight;
+    } else if (overLeft > 0) {
+      dir = -1;
+      over = overLeft;
+    }
+
+    if (dir === 0 || over <= 0) return;
+
+    if (inter.type === "marquee" && !inter.dragged) {
+      inter.dragged = true;
+      if (!inter.ctrlOrMeta) {
+        state.selectedIds.clear();
+        inter.baseSelection = new Set();
+        syncNoteInspector();
+      }
+    }
+    if (inter.type === "create-dual-hold" && !inter.isDragging && dir > 0) {
+      inter.isDragging = true;
+    }
+
+    const t = clampNumber(over / 180, 0, 1, 0);
+    const scrollPxPerSec = 90 + 470 * (t * t);
+    const deltaMs = ((dir * scrollPxPerSec * dtSec) / state.pxPerSec) * 1000;
+    const prevStart = state.viewStartMs;
+    const nextStart = clampViewStart(prevStart + deltaMs);
+    if (nextStart === prevStart) return;
+
+    state.autoFollow = false;
+    state.viewStartMs = nextStart;
+    applyActiveDragAtPointer(inter, inter.pointerX, inter.pointerY ?? 0);
+    state.needsRedraw = true;
+  }
+
   function animationLoop(nowPerfMs) {
     if (state.destroyed) return;
     if (getTargetDpr() !== state.canvasDpr) {
       syncCanvasSize();
     }
     tickPlayback(nowPerfMs);
+    tickAutoScroll(nowPerfMs);
     if (state.needsRedraw) {
       renderMainCanvas();
       renderOverviewCanvas();
@@ -3069,7 +3684,10 @@ export function createChartEditor(containerEl, options = {}) {
       return;
     }
     if (hover.y < RULER_HEIGHT) {
-      els.mainCanvas.style.cursor = "ew-resize";
+      const hitFlag = state.bpmFlagHotspots.some(
+        (spot) => hover.x >= spot.x1 && hover.x <= spot.x2 && hover.y >= spot.y1 && hover.y <= spot.y2
+      );
+      els.mainCanvas.style.cursor = hitFlag ? "pointer" : "ew-resize";
       return;
     }
     if (hover.hitPart === "tail") {
@@ -3090,8 +3708,11 @@ export function createChartEditor(containerEl, options = {}) {
       pointerId,
       startX: pt.x,
       curX: pt.x,
+      pointerX: pt.x,
+      pointerY: pt.y,
       origOffsetMs: state.chart.offsetMs,
       origNotes: deepCloneNotes(state.chart.notes),
+      origBpmChanges: deepCloneBpmChanges(state.chart.bpmChanges),
       preSnapshot: captureSnapshot(),
       shiftNotes: state.shiftNotesWithOffset
     };
@@ -3117,11 +3738,26 @@ export function createChartEditor(containerEl, options = {}) {
       return;
     }
 
-    // 1. 顶部标尺区域：立即定位播放头并支持拖动擦洗
+    // 1. 顶部标尺区域：先检查是否点击了变速旗标，否则定位播放头并支持平滑拖动擦洗
     if (pt.y < RULER_HEIGHT) {
+      const hitFlag = state.bpmFlagHotspots.find(
+        (spot) => pt.x >= spot.x1 && pt.x <= spot.x2 && pt.y >= spot.y1 && pt.y <= spot.y2
+      );
+      if (hitFlag) {
+        state.autoFollow = false;
+        seekTo(hitFlag.timeMs, { centerView: false, preserveView: true });
+        return;
+      }
+
       state.autoFollow = false;
-      seekTo(xToTime(pt.x));
-      state.interaction = { type: "scrub", pointerId: event.pointerId };
+      const clampedX = clampNumber(pt.x, LANE_GUTTER_WIDTH, state.mainWidth, LANE_GUTTER_WIDTH);
+      seekTo(xToTime(clampedX), { preserveView: true });
+      state.interaction = {
+        type: "scrub",
+        pointerId: event.pointerId,
+        pointerX: pt.x,
+        pointerY: pt.y
+      };
       updateCanvasCursor(state.hover);
       return;
     }
@@ -3138,6 +3774,8 @@ export function createChartEditor(containerEl, options = {}) {
         type: "resize-tail",
         pointerId: event.pointerId,
         noteId: hit.note.id,
+        pointerX: pt.x,
+        pointerY: pt.y,
         preSnapshot: captureSnapshot(),
         changed: false
       };
@@ -3177,6 +3815,8 @@ export function createChartEditor(containerEl, options = {}) {
         anchorOrigLane: hit.note.lane,
         startX: pt.x,
         startY: pt.y,
+        pointerX: pt.x,
+        pointerY: pt.y,
         startRawTimeMs: rawTimeMs,
         origins,
         minOrigTime,
@@ -3219,24 +3859,44 @@ export function createChartEditor(containerEl, options = {}) {
         pointerId: event.pointerId,
         lane,
         startMs,
-        endMs: startMs + Math.max(MIN_HOLD_DURATION_MS, Math.round(getStepMs()))
+        endMs: startMs + Math.max(MIN_HOLD_DURATION_MS, Math.round(getStepMsAt(startMs))),
+        pointerX: pt.x,
+        pointerY: pt.y
       };
       state.needsRedraw = true;
       return;
     }
 
-    // 选择工具：拖动空白框选
-    if (!event.ctrlKey && !event.metaKey) {
-      state.selectedIds.clear();
-      syncNoteInspector();
+    if (state.tool === "dual") {
+      const startMs = snapTimeMs(rawTimeMs);
+      state.interaction = {
+        type: "create-dual-hold",
+        pointerId: event.pointerId,
+        startX: pt.x,
+        startY: pt.y,
+        pointerX: pt.x,
+        pointerY: pt.y,
+        startMs,
+        endMs: startMs + Math.max(MIN_HOLD_DURATION_MS, Math.round(getStepMsAt(startMs))),
+        isDragging: false
+      };
+      state.needsRedraw = true;
+      return;
     }
+
+    // 选择工具：轻点吸附播放头，拖动超过阈值进入跨屏框选
     state.interaction = {
       type: "marquee",
       pointerId: event.pointerId,
       startX: pt.x,
       startY: pt.y,
-      curX: pt.x,
       curY: pt.y,
+      pointerX: pt.x,
+      pointerY: pt.y,
+      startTimeMs: clampNumber(rawTimeMs, 0, state.totalDurationMs, 0),
+      curTimeMs: clampNumber(rawTimeMs, 0, state.totalDurationMs, 0),
+      ctrlOrMeta: Boolean(event.ctrlKey || event.metaKey),
+      dragged: false,
       baseSelection: new Set(state.selectedIds)
     };
     state.needsRedraw = true;
@@ -3269,8 +3929,11 @@ export function createChartEditor(containerEl, options = {}) {
       return;
     }
 
+    inter.pointerX = pt.x;
+    inter.pointerY = pt.y;
+
     if (inter.type === "scrub") {
-      seekTo(xToTime(pt.x));
+      applyActiveDragAtPointer(inter, pt.x, pt.y);
       return;
     }
 
@@ -3281,19 +3944,7 @@ export function createChartEditor(containerEl, options = {}) {
       const appliedDelta = nextOffset - inter.origOffsetMs;
       state.chart.offsetMs = nextOffset;
       if (inter.shiftNotes) {
-        const maxTime = Math.max(state.totalDurationMs, 3600000);
-        const origById = new Map(inter.origNotes.map((n) => [n.id, n]));
-        for (const n of state.chart.notes) {
-          const orig = origById.get(n.id);
-          if (!orig) continue;
-          if (n.type === "hold") {
-            const dur = Math.max(MIN_HOLD_DURATION_MS, Math.round(orig.durationMs));
-            const maxStart = Math.max(0, maxTime - dur);
-            n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDelta, 0, maxStart, 0));
-          } else {
-            n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDelta, 0, maxTime, 0));
-          }
-        }
+        shiftNotesAndBpmChanges(inter.origNotes, inter.origBpmChanges, appliedDelta);
       }
       recomputeDerivedState();
       syncMetaInputs();
@@ -3303,17 +3954,7 @@ export function createChartEditor(containerEl, options = {}) {
     }
 
     if (inter.type === "resize-tail") {
-      const note = state.chart.notes.find((n) => n.id === inter.noteId);
-      if (!note) return;
-      const targetEnd = snapTimeMs(rawTime);
-      const nextDur = Math.max(MIN_HOLD_DURATION_MS, Math.round(targetEnd - note.timeMs));
-      if (nextDur !== note.durationMs) {
-        note.durationMs = nextDur;
-        inter.changed = true;
-        recomputeDerivedState();
-        syncNoteInspector();
-        state.needsRedraw = true;
-      }
+      applyActiveDragAtPointer(inter, pt.x, pt.y);
       return;
     }
 
@@ -3322,65 +3963,33 @@ export function createChartEditor(containerEl, options = {}) {
       const dy = pt.y - inter.startY;
       if (!inter.moved && Math.hypot(dx, dy) < 4) return;
       inter.moved = true;
-
-      const rawDeltaMs = rawTime - inter.startRawTimeMs;
-      const targetAnchorMs = snapTimeMs(inter.anchorOrigTimeMs + rawDeltaMs);
-      const minDeltaMs = -inter.minOrigTime;
-      const maxDeltaMs = Math.max(minDeltaMs, state.totalDurationMs - inter.maxOrigTime);
-      const appliedDeltaMs = Math.round(
-        clampNumber(targetAnchorMs - inter.anchorOrigTimeMs, minDeltaMs, maxDeltaMs, 0)
-      );
-      const targetLane = yToLane(pt.y);
-      const flipLane = Boolean(targetLane && targetLane !== inter.anchorOrigLane);
-
-      for (const n of state.chart.notes) {
-        const orig = inter.origins.get(n.id);
-        if (!orig) continue;
-        n.timeMs = Math.round(orig.timeMs + appliedDeltaMs);
-        if (inter.origins.size === 1 && targetLane) {
-          n.lane = targetLane;
-        } else if (flipLane) {
-          n.lane = orig.lane === "upper" ? "lower" : "upper";
-        } else {
-          n.lane = orig.lane;
-        }
-      }
-
-      recomputeDerivedState();
-      syncNoteInspector();
-      state.needsRedraw = true;
+      applyActiveDragAtPointer(inter, pt.x, pt.y);
       return;
     }
 
     if (inter.type === "create-hold") {
-      const targetEnd = snapTimeMs(rawTime);
-      inter.endMs = Math.max(inter.startMs + MIN_HOLD_DURATION_MS, targetEnd);
-      state.needsRedraw = true;
+      applyActiveDragAtPointer(inter, pt.x, pt.y);
+      return;
+    }
+
+    if (inter.type === "create-dual-hold") {
+      if (!inter.isDragging && pt.x - inter.startX > 8) {
+        inter.isDragging = true;
+      }
+      applyActiveDragAtPointer(inter, pt.x, pt.y);
       return;
     }
 
     if (inter.type === "marquee") {
-      inter.curX = pt.x;
-      inter.curY = pt.y;
-      const minX = Math.min(inter.startX, inter.curX);
-      const maxX = Math.max(inter.startX, inter.curX);
-      const minY = Math.min(inter.startY, inter.curY);
-      const maxY = Math.max(inter.startY, inter.curY);
-      const g = getLaneGeometry();
-
-      const nextSet = new Set(inter.baseSelection);
-      for (const n of state.chart.notes) {
-        const ny = n.lane === "upper" ? g.upperCenterY : g.lowerCenterY;
-        if (ny < minY - 12 || ny > maxY + 12) continue;
-        const x1 = timeToX(n.timeMs);
-        const x2 = n.type === "hold" ? timeToX(n.timeMs + n.durationMs) : x1;
-        if (x2 >= minX && x1 <= maxX) {
-          nextSet.add(n.id);
+      if (!inter.dragged && Math.hypot(pt.x - inter.startX, pt.y - inter.startY) > 5) {
+        inter.dragged = true;
+        if (!inter.ctrlOrMeta) {
+          state.selectedIds.clear();
+          inter.baseSelection = new Set();
+          syncNoteInspector();
         }
       }
-      state.selectedIds = nextSet;
-      syncNoteInspector();
-      state.needsRedraw = true;
+      applyActiveDragAtPointer(inter, pt.x, pt.y);
     }
   }
 
@@ -3429,6 +4038,31 @@ export function createChartEditor(containerEl, options = {}) {
       if (state.hitSoundEnabled) {
         soundFx?.playHit?.(inter.lane, "perfect", state.dualIds.has(id));
       }
+    } else if (inter.type === "create-dual-hold") {
+      const upId = uid(inter.isDragging ? "h" : "n");
+      const lowId = uid(inter.isDragging ? "h" : "n");
+      const durationMs = inter.isDragging
+        ? Math.max(MIN_HOLD_DURATION_MS, Math.round(inter.endMs - inter.startMs))
+        : 0;
+      const type = inter.isDragging ? "hold" : "tap";
+      commitMutation(() => {
+        state.chart.notes.push(
+          { id: upId, lane: "upper", type, timeMs: inter.startMs, durationMs },
+          { id: lowId, lane: "lower", type, timeMs: inter.startMs, durationMs }
+        );
+        state.selectedIds = new Set([upId, lowId]);
+        return true;
+      });
+      if (state.hitSoundEnabled) {
+        soundFx?.playHit?.("upper", "perfect", true);
+      }
+    } else if (inter.type === "marquee" && !inter.dragged) {
+      if (!inter.ctrlOrMeta) {
+        state.selectedIds.clear();
+        syncNoteInspector();
+      }
+      state.autoFollow = false;
+      seekTo(snapTimeMs(inter.startTimeMs), { preserveView: true });
     }
 
     updateCanvasCursor(state.hover);
@@ -3545,7 +4179,7 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function setTool(tool) {
-    if (!["tap", "hold", "select"].includes(tool)) return;
+    if (!["tap", "hold", "dual", "select"].includes(tool)) return;
     state.tool = tool;
     root.querySelectorAll("[data-tool]").forEach((btn) => {
       btn.classList.toggle("is-active", btn.dataset.tool === tool);
@@ -3676,6 +4310,8 @@ export function createChartEditor(containerEl, options = {}) {
         setTool("hold");
       } else if (event.key === "3") {
         setTool("select");
+      } else if (event.key === "4") {
+        setTool("dual");
       } else if (keyLower === "m") {
         event.preventDefault();
         mirrorSelectedNotes();
@@ -3687,8 +4323,16 @@ export function createChartEditor(containerEl, options = {}) {
         seekTo(0, { centerView: true });
       } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault();
-        const delta = (event.shiftKey ? getBeatMs() * 4 : getStepMs()) * (event.key === "ArrowRight" ? 1 : -1);
-        seekTo(state.currentTimeMs + delta);
+        const stepCount = (event.shiftKey ? state.division * 4 : 1) * (event.key === "ArrowRight" ? 1 : -1);
+        const nextMs = stepTimeOnTempoGrid(state.currentTimeMs, stepCount, {
+          bpm: state.chart.bpm,
+          offsetMs: state.chart.offsetMs,
+          bpmChanges: state.chart.bpmChanges,
+          division: state.division,
+          minMs: 0,
+          maxMs: state.totalDurationMs
+        });
+        seekTo(nextMs);
       }
     }
   }
@@ -3779,6 +4423,26 @@ export function createChartEditor(containerEl, options = {}) {
         const step = Number(offsetStepBtn.dataset.offsetStep);
         if (Number.isFinite(step) && step !== 0) {
           applyOffsetChange(state.chart.offsetMs + step);
+        }
+        return;
+      }
+
+      const bpmJumpBtn = event.target.closest("[data-bpm-jump]");
+      if (bpmJumpBtn) {
+        const idx = Number(bpmJumpBtn.dataset.bpmJump);
+        const item = state.chart.bpmChanges?.[idx];
+        if (item) {
+          state.autoFollow = false;
+          seekTo(item.timeMs, { centerView: true });
+        }
+        return;
+      }
+
+      const bpmDelBtn = event.target.closest("[data-bpm-del]");
+      if (bpmDelBtn) {
+        const idx = Number(bpmDelBtn.dataset.bpmDel);
+        if (Number.isInteger(idx)) {
+          deleteBpmChange(idx);
         }
         return;
       }
@@ -3954,6 +4618,12 @@ export function createChartEditor(containerEl, options = {}) {
         case "resetTapTempo":
           resetTapTempo();
           break;
+        case "addBpmChange":
+          addBpmChangeAtPlayhead();
+          break;
+        case "completeDualNote":
+          completeDualNote();
+          break;
         case "syncSongMeta":
           if (callbacks.onSaveSongMeta && state.song?.id) {
             try {
@@ -4102,6 +4772,7 @@ export function createChartEditor(containerEl, options = {}) {
             preSnapshot: captureSnapshot(),
             origOffsetMs: state.chart.offsetMs,
             origNotes: deepCloneNotes(state.chart.notes),
+            origBpmChanges: deepCloneBpmChanges(state.chart.bpmChanges),
             shiftNotes: state.shiftNotesWithOffset,
             timer: null
           };
@@ -4112,20 +4783,8 @@ export function createChartEditor(containerEl, options = {}) {
         const session = state.offsetWheelSession;
         const appliedDelta = nextOffset - session.origOffsetMs;
         state.chart.offsetMs = nextOffset;
-        if (session.shiftNotes && session.origNotes.length > 0) {
-          const maxTime = Math.max(state.totalDurationMs, 3600000);
-          const origById = new Map(session.origNotes.map((n) => [n.id, n]));
-          for (const n of state.chart.notes) {
-            const orig = origById.get(n.id);
-            if (!orig) continue;
-            if (n.type === "hold") {
-              const dur = Math.max(MIN_HOLD_DURATION_MS, Math.round(orig.durationMs));
-              const maxStart = Math.max(0, maxTime - dur);
-              n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDelta, 0, maxStart, 0));
-            } else {
-              n.timeMs = Math.round(clampNumber(orig.timeMs + appliedDelta, 0, maxTime, 0));
-            }
-          }
+        if (session.shiftNotes && (session.origNotes.length > 0 || session.origBpmChanges.length > 0)) {
+          shiftNotesAndBpmChanges(session.origNotes, session.origBpmChanges, appliedDelta);
         }
         sortNotesInPlace(state.chart.notes);
         recomputeDerivedState();
@@ -4140,6 +4799,21 @@ export function createChartEditor(containerEl, options = {}) {
       },
       { passive: false }
     );
+
+    if (els.bpmChangesList) {
+      els.bpmChangesList.addEventListener("change", (event) => {
+        const input = event.target.closest("[data-bpm-field]");
+        if (!input) return;
+        const index = Number(input.dataset.bpmIndex);
+        const field = input.dataset.bpmField;
+        if (!Number.isInteger(index)) return;
+        if (field === "timeMs") {
+          updateBpmChange(index, { timeMs: Number(input.value) });
+        } else if (field === "bpm") {
+          updateBpmChange(index, { bpm: Number(input.value) });
+        }
+      });
+    }
 
     if (els.shiftNotesCheck) {
       els.shiftNotesCheck.addEventListener("change", () => {
@@ -4243,6 +4917,7 @@ export function createChartEditor(containerEl, options = {}) {
 
     const rawChart = chart || {};
     const checked = validateNotes(Array.isArray(rawChart.notes) ? rawChart.notes : []);
+    const checkedBpm = validateBpmChanges(rawChart.bpmChanges);
     state.chart = {
       id: rawChart.id || "",
       songId: rawChart.songId || song?.id || "",
@@ -4255,6 +4930,7 @@ export function createChartEditor(containerEl, options = {}) {
       noteSpeed: Number(clampNumber(rawChart.noteSpeed, 0.5, 2.5, 1.0).toFixed(2)),
       version: CHART_VERSION,
       notes: deepCloneNotes(checked.notes),
+      bpmChanges: checkedBpm.valid ? deepCloneBpmChanges(checkedBpm.bpmChanges) : [],
       createdAt: rawChart.createdAt,
       updatedAt: rawChart.updatedAt
     };

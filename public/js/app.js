@@ -650,6 +650,7 @@ function patchChartInSongsCache(savedChart) {
     offsetMs: savedChart.offsetMs,
     noteSpeed: savedChart.noteSpeed,
     version: savedChart.version,
+    bpmChanges: Array.isArray(savedChart.bpmChanges) ? savedChart.bpmChanges : [],
     createdAt: savedChart.createdAt,
     updatedAt: savedChart.updatedAt,
     noteCount: Array.isArray(savedChart.notes) ? savedChart.notes.length : 0
@@ -1733,7 +1734,8 @@ async function handleNewChartSubmit(event) {
       bpm: song.bpm,
       offsetMs: song.offsetMs || 0,
       noteSpeed: 1.0,
-      notes: []
+      notes: [],
+      bpmChanges: []
     });
 
     const createdChart = res?.chart;
