@@ -800,6 +800,7 @@ export function createChartEditor(containerEl, options = {}) {
     recordSnapBtn: root.querySelector('[data-action="toggleRecordSnap"]'),
     panelToggleBtn: root.querySelector('[data-action="togglePanel"]'),
     applyTapTempoBtn: root.querySelector('[data-action="applyTapTempo"]'),
+    addBpmChangeBtn: root.querySelector('[data-action="addBpmChange"]'),
     bpmChangesEmpty: root.querySelector('[data-el="bpmChangesEmpty"]'),
     bpmChangesList: root.querySelector('[data-el="bpmChangesList"]'),
     completeDualBtn: root.querySelector('[data-action="completeDualNote"]'),
@@ -1254,6 +1255,9 @@ export function createChartEditor(containerEl, options = {}) {
   }
 
   function syncBpmChangesList() {
+    if (els.addBpmChangeBtn) {
+      els.addBpmChangeBtn.disabled = (state.chart.bpmChanges?.length || 0) >= MAX_BPM_CHANGES;
+    }
     if (!els.bpmChangesEmpty || !els.bpmChangesList) return;
     const changes = state.chart.bpmChanges || [];
     if (changes.length === 0) {
@@ -1270,8 +1274,8 @@ export function createChartEditor(containerEl, options = {}) {
         (c, idx) => `
           <div class="pe-bpm-change-row" data-bpm-index="${idx}">
             <button type="button" class="pe-btn pe-btn-ghost pe-btn-sm pe-bpm-jump-btn" data-bpm-jump="${idx}" title="跳转至此变速节点">${formatTimeMs(c.timeMs)}</button>
-            <input type="number" class="pe-input pe-bpm-input" data-bpm-field="timeMs" data-bpm-index="${idx}" min="0" max="3600000" step="1" value="${Math.round(c.timeMs)}" aria-label="变速时间" />
-            <input type="number" class="pe-input pe-bpm-input" data-bpm-field="bpm" data-bpm-index="${idx}" min="${MIN_BPM}" max="${MAX_BPM}" step="0.1" value="${c.bpm}" aria-label="变速 BPM" />
+            <input type="number" class="pe-input pe-bpm-input" data-bpm-field="timeMs" data-bpm-index="${idx}" min="0" max="3600000" step="1" value="${Math.round(c.timeMs)}" />
+            <input type="number" class="pe-input pe-bpm-input" data-bpm-field="bpm" data-bpm-index="${idx}" min="${MIN_BPM}" max="${MAX_BPM}" step="0.1" value="${c.bpm}" />
             <button type="button" class="pe-btn pe-btn-danger pe-btn-sm pe-bpm-del-btn" data-bpm-del="${idx}" title="删除变速节点" aria-label="删除变速节点">×</button>
           </div>
         `
@@ -1492,20 +1496,26 @@ export function createChartEditor(containerEl, options = {}) {
     }
 
     if (Array.isArray(origBpmChanges)) {
-      const shifted = origBpmChanges.map((c) => ({
-        timeMs: Math.round(clampNumber(c.timeMs + appliedDelta, 0, maxTime, 0)),
+      const maxBpmTime = 3600000;
+      const shifted = origBpmChanges.slice(0, MAX_BPM_CHANGES).map((c) => ({
+        timeMs: Math.round(clampNumber(c.timeMs + appliedDelta, 0, maxBpmTime, 0)),
         bpm: c.bpm
       }));
       shifted.sort((a, b) => a.timeMs - b.timeMs);
-      const deduped = [];
-      for (const item of shifted) {
-        if (deduped.length > 0 && deduped[deduped.length - 1].timeMs === item.timeMs) {
-          deduped[deduped.length - 1] = item;
-        } else {
-          deduped.push(item);
+      for (let i = 1; i < shifted.length; i++) {
+        if (shifted[i].timeMs <= shifted[i - 1].timeMs) {
+          shifted[i].timeMs = shifted[i - 1].timeMs + 1;
         }
       }
-      state.chart.bpmChanges = deduped;
+      if (shifted.length > 0 && shifted[shifted.length - 1].timeMs > maxBpmTime) {
+        shifted[shifted.length - 1].timeMs = maxBpmTime;
+        for (let i = shifted.length - 2; i >= 0; i--) {
+          if (shifted[i].timeMs >= shifted[i + 1].timeMs) {
+            shifted[i].timeMs = Math.max(0, shifted[i + 1].timeMs - 1);
+          }
+        }
+      }
+      state.chart.bpmChanges = shifted;
     }
   }
 
@@ -2072,7 +2082,6 @@ export function createChartEditor(containerEl, options = {}) {
     const timeMs = Math.round(clampNumber(state.currentTimeMs, 0, Math.min(3600000, state.totalDurationMs), 0));
     const currentChanges = state.chart.bpmChanges || [];
     if (currentChanges.length >= MAX_BPM_CHANGES) {
-      showToast(`变速节点数量已达上限（${MAX_BPM_CHANGES} 个）`, "warn");
       return;
     }
     if (currentChanges.some((c) => c.timeMs === timeMs)) {
@@ -2279,7 +2288,7 @@ export function createChartEditor(containerEl, options = {}) {
     }
     const bpmCheck = validateBpmChanges(draft.bpmChanges);
     if (!bpmCheck.valid) {
-      showToast(bpmCheck.errors[0] || "变速节点存在异常，请检查后重试", "error");
+      showToast(bpmCheck.errors[0] || "谱面存在未解决的校验错误，无法保存", "error");
       return false;
     }
 
@@ -2365,6 +2374,10 @@ export function createChartEditor(containerEl, options = {}) {
       const check = validateNotes(rawChart.notes);
       if (!check.valid) {
         throw new Error(check.errors[0] || "谱面音符校验未通过");
+      }
+      const bpmCheck = validateBpmChanges(rawChart.bpmChanges);
+      if (!bpmCheck.valid) {
+        throw new Error(bpmCheck.errors[0] || "变速节点校验未通过");
       }
       applyImportedChartData(rawChart, { syncId: false, markDirty: true });
       showToast(`已导入谱面（共 ${check.notes.length} 个音符）`, "success");
@@ -3254,18 +3267,20 @@ export function createChartEditor(containerEl, options = {}) {
     }
 
     if (state.interaction?.type === "create-dual-hold") {
-      const { startMs, endMs, isDragging } = state.interaction;
-      const x1 = timeToX(startMs);
-      if (isDragging) {
-        const effectiveEnd = Math.max(startMs + MIN_HOLD_DURATION_MS, endMs);
-        const x2 = timeToX(effectiveEnd);
+      const { startMs, startTimeMs, endTimeMs, isDragging } = state.interaction;
+      const anchorMs = startTimeMs ?? startMs;
+      const holdStart = isDragging ? Math.min(anchorMs, endTimeMs) : anchorMs;
+      const holdEnd = isDragging ? Math.max(anchorMs, endTimeMs) : anchorMs;
+      const x1 = timeToX(holdStart);
+      if (isDragging && holdEnd - holdStart >= MIN_HOLD_DURATION_MS) {
+        const x2 = timeToX(holdEnd);
         drawDualChordBeam(ctx, x1, g.upperCenterY, x1, g.lowerCenterY, { ghost: true });
         drawHoldRibbon(ctx, x1, x2, g.upperCenterY, "upper", { ghost: true });
         drawHoldRibbon(ctx, x1, x2, g.lowerCenterY, "lower", { ghost: true });
         drawUpperCrystal(ctx, x1, g.upperCenterY, 11.5, { dual: true, ghost: true });
         drawLowerOrb(ctx, x1, g.lowerCenterY, 11, { dual: true, ghost: true });
 
-        const durText = `${Math.round(effectiveEnd - startMs)} ms`;
+        const durText = `${Math.round(holdEnd - holdStart)} ms`;
         const midY = (g.upperCenterY + g.lowerCenterY) * 0.5;
         ctx.fillStyle = "rgba(12, 16, 32, 0.88)";
         drawRoundedRect(ctx, x2 + 8, midY - 11, 58, 22, 6);
@@ -3537,8 +3552,7 @@ export function createChartEditor(containerEl, options = {}) {
 
     if (inter.type === "create-dual-hold") {
       if (inter.isDragging) {
-        const targetEnd = snapTimeMs(rawTime);
-        inter.endMs = Math.max(inter.startMs + MIN_HOLD_DURATION_MS, targetEnd);
+        inter.endTimeMs = snapTimeMs(rawTime);
         state.needsRedraw = true;
       }
       return;
@@ -3583,7 +3597,7 @@ export function createChartEditor(containerEl, options = {}) {
     const eligible =
       inter.type === "scrub" ||
       inter.type === "create-hold" ||
-      inter.type === "create-dual-hold" ||
+      (inter.type === "create-dual-hold" && inter.isDragging) ||
       inter.type === "resize-tail" ||
       (inter.type === "marquee" && (inter.dragged || Math.hypot((inter.pointerX ?? inter.startX) - inter.startX, (inter.pointerY ?? inter.startY) - inter.startY) > 5)) ||
       (inter.type === "move-notes" && inter.moved);
@@ -3614,9 +3628,6 @@ export function createChartEditor(containerEl, options = {}) {
         inter.baseSelection = new Set();
         syncNoteInspector();
       }
-    }
-    if (inter.type === "create-dual-hold" && !inter.isDragging && dir > 0) {
-      inter.isDragging = true;
     }
 
     const t = clampNumber(over / 180, 0, 1, 0);
@@ -3738,11 +3749,16 @@ export function createChartEditor(containerEl, options = {}) {
       return;
     }
 
-    // 1. 顶部标尺区域：先检查是否点击了变速旗标，否则定位播放头并支持平滑拖动擦洗
+    // 1. 顶部标尺区域：先检查是否点击了变速旗标（倒序匹配最上层），否则定位播放头并支持平滑拖动擦洗
     if (pt.y < RULER_HEIGHT) {
-      const hitFlag = state.bpmFlagHotspots.find(
-        (spot) => pt.x >= spot.x1 && pt.x <= spot.x2 && pt.y >= spot.y1 && pt.y <= spot.y2
-      );
+      let hitFlag = null;
+      for (let i = state.bpmFlagHotspots.length - 1; i >= 0; i--) {
+        const spot = state.bpmFlagHotspots[i];
+        if (pt.x >= spot.x1 && pt.x <= spot.x2 && pt.y >= spot.y1 && pt.y <= spot.y2) {
+          hitFlag = spot;
+          break;
+        }
+      }
       if (hitFlag) {
         state.autoFollow = false;
         seekTo(hitFlag.timeMs, { centerView: false, preserveView: true });
@@ -3876,8 +3892,8 @@ export function createChartEditor(containerEl, options = {}) {
         startY: pt.y,
         pointerX: pt.x,
         pointerY: pt.y,
-        startMs,
-        endMs: startMs + Math.max(MIN_HOLD_DURATION_MS, Math.round(getStepMsAt(startMs))),
+        startTimeMs: startMs,
+        endTimeMs: startMs,
         isDragging: false
       };
       state.needsRedraw = true;
@@ -3973,7 +3989,7 @@ export function createChartEditor(containerEl, options = {}) {
     }
 
     if (inter.type === "create-dual-hold") {
-      if (!inter.isDragging && pt.x - inter.startX > 8) {
+      if (!inter.isDragging && Math.abs(pt.x - inter.startX) > 8) {
         inter.isDragging = true;
       }
       applyActiveDragAtPointer(inter, pt.x, pt.y);
@@ -4039,16 +4055,17 @@ export function createChartEditor(containerEl, options = {}) {
         soundFx?.playHit?.(inter.lane, "perfect", state.dualIds.has(id));
       }
     } else if (inter.type === "create-dual-hold") {
-      const upId = uid(inter.isDragging ? "h" : "n");
-      const lowId = uid(inter.isDragging ? "h" : "n");
-      const durationMs = inter.isDragging
-        ? Math.max(MIN_HOLD_DURATION_MS, Math.round(inter.endMs - inter.startMs))
-        : 0;
-      const type = inter.isDragging ? "hold" : "tap";
+      const holdStart = inter.isDragging ? Math.min(inter.startTimeMs, inter.endTimeMs) : inter.startTimeMs;
+      const holdEnd = inter.isDragging ? Math.max(inter.startTimeMs, inter.endTimeMs) : inter.startTimeMs;
+      const isHold = inter.isDragging && holdEnd - holdStart >= MIN_HOLD_DURATION_MS;
+      const upId = uid(isHold ? "h" : "n");
+      const lowId = uid(isHold ? "h" : "n");
+      const durationMs = isHold ? Math.round(holdEnd - holdStart) : 0;
+      const type = isHold ? "hold" : "tap";
       commitMutation(() => {
         state.chart.notes.push(
-          { id: upId, lane: "upper", type, timeMs: inter.startMs, durationMs },
-          { id: lowId, lane: "lower", type, timeMs: inter.startMs, durationMs }
+          { id: upId, lane: "upper", type, timeMs: holdStart, durationMs },
+          { id: lowId, lane: "lower", type, timeMs: holdStart, durationMs }
         );
         state.selectedIds = new Set([upId, lowId]);
         return true;
@@ -4063,6 +4080,34 @@ export function createChartEditor(containerEl, options = {}) {
       }
       state.autoFollow = false;
       seekTo(snapTimeMs(inter.startTimeMs), { preserveView: true });
+    }
+
+    updateCanvasCursor(state.hover);
+    state.needsRedraw = true;
+  }
+
+  function cancelActiveInteraction(event) {
+    const inter = state.interaction;
+    if (!inter) return;
+    state.interaction = null;
+
+    const pointerId = event?.pointerId ?? inter.pointerId;
+    if (pointerId !== undefined) {
+      try {
+        els.mainCanvas.releasePointerCapture?.(pointerId);
+      } catch {
+        // 忽略释放异常
+      }
+    }
+
+    if (
+      (inter.type === "move-notes" || inter.type === "resize-tail" || inter.type === "drag-offset") &&
+      inter.preSnapshot
+    ) {
+      restoreSnapshot(inter.preSnapshot);
+    } else if (inter.type === "marquee" && inter.baseSelection) {
+      state.selectedIds = new Set(inter.baseSelection);
+      syncNoteInspector();
     }
 
     updateCanvasCursor(state.hover);
@@ -4370,6 +4415,7 @@ export function createChartEditor(containerEl, options = {}) {
     if (state.liveHoldMap.upper || state.liveHoldMap.lower) {
       finalizeActiveLiveNotes();
     }
+    cancelActiveInteraction();
   }
 
   function handleAudioLoadedMetadata() {
@@ -4801,16 +4847,33 @@ export function createChartEditor(containerEl, options = {}) {
     );
 
     if (els.bpmChangesList) {
+      els.bpmChangesList.addEventListener("pointerdown", (event) => {
+        if (event.target.closest("[data-bpm-jump], [data-bpm-del]")) {
+          event.preventDefault();
+        }
+      });
+      els.bpmChangesList.addEventListener("mousedown", (event) => {
+        if (event.target.closest("[data-bpm-jump], [data-bpm-del]")) {
+          event.preventDefault();
+        }
+      });
       els.bpmChangesList.addEventListener("change", (event) => {
         const input = event.target.closest("[data-bpm-field]");
         if (!input) return;
         const index = Number(input.dataset.bpmIndex);
         const field = input.dataset.bpmField;
         if (!Number.isInteger(index)) return;
+        const rawText = String(input.value ?? "").trim();
+        const parsed = Number(rawText);
+        if (rawText === "" || !Number.isFinite(parsed)) {
+          syncBpmChangesList();
+          state.needsRedraw = true;
+          return;
+        }
         if (field === "timeMs") {
-          updateBpmChange(index, { timeMs: Number(input.value) });
+          updateBpmChange(index, { timeMs: parsed });
         } else if (field === "bpm") {
-          updateBpmChange(index, { bpm: Number(input.value) });
+          updateBpmChange(index, { bpm: parsed });
         }
       });
     }
@@ -4880,7 +4943,7 @@ export function createChartEditor(containerEl, options = {}) {
     els.mainCanvas.addEventListener("pointerdown", handleMainPointerDown);
     els.mainCanvas.addEventListener("pointermove", handleMainPointerMove);
     els.mainCanvas.addEventListener("pointerup", handleMainPointerUp);
-    els.mainCanvas.addEventListener("pointercancel", handleMainPointerUp);
+    els.mainCanvas.addEventListener("pointercancel", cancelActiveInteraction);
     els.mainCanvas.addEventListener("pointerleave", () => {
       if (!state.interaction) {
         state.hover = null;
